@@ -19,28 +19,36 @@ pub mod cache;
 pub mod kworb;
 pub mod lrclib;
 pub mod model;
+pub mod motion;
 pub mod observed;
+pub mod releases;
 pub mod spotify_web;
 pub mod wikipedia;
 
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use futures_util::stream::{self, StreamExt};
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Manager, State};
+use serde_json::Value;
+use tauri::{AppHandle, Emitter, Manager, State};
 
 use self::cache::{Cache, Hit};
 use self::model::*;
 use self::observed::Observed;
 use self::spotify_web::SpotifyWeb;
-use crate::providers::playback::PlaybackSnapshot;
+use crate::providers::playback::{PlaybackSnapshot, Track};
 
 const USER_AGENT: &str = concat!("EchoesMusic/", env!("CARGO_PKG_VERSION"), " (desktop music player)");
 const OBSERVED_FILE: &str = "observed.json";
 const SETTINGS_FILE: &str = "metadata-settings.json";
 const SAVE_EVERY: Duration = Duration::from_secs(10);
+/// Sent when a page was refreshed in the background: `{ "scope": <uri or "playlists"> }`.
+pub const EVENT_UPDATED: &str = "metadata://updated";
 
+// After these, a cached copy is still shown at once, and refreshed quietly.
 const TTL_LIBRARY: Duration = Duration::from_secs(10 * 60);
 const TTL_ARTIST: Duration = Duration::from_secs(24 * 3600);
 const TTL_ALBUM: Duration = Duration::from_secs(7 * 24 * 3600);
@@ -48,20 +56,28 @@ const TTL_BIO: Duration = Duration::from_secs(30 * 24 * 3600);
 const TTL_LYRICS: Duration = Duration::from_secs(30 * 24 * 3600);
 /// A song LRCLIB didn't have is asked about again after this.
 const TTL_LYRICS_MISS: Duration = Duration::from_secs(3 * 24 * 3600);
+/// The library (playlists and their songs) is fetched ahead this often.
+const PREFETCH_EVERY: Duration = Duration::from_secs(30 * 60);
+/// A pause between prefetched pages, to stay well inside Spotify's rate limits.
+const PREFETCH_GAP: Duration = Duration::from_millis(350);
+/// Album pages fetched at once (artist pages need every album's songs).
+const PARALLEL_ALBUMS: usize = 6;
 
 const NOTE_CONNECT: &str = "Connect Spotify in Settings to see the full list. For now this shows what has played in Echoes Music.";
-const NOTE_LISTENERS: &str = "Monthly listeners and global play counts aren't offered to apps by Spotify.";
+const NOTE_LISTENERS: &str = "Global play counts aren't offered to apps by Spotify.";
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase", default)]
 pub struct MetadataSettings {
     /// Look up artist biographies on Wikipedia (sends artist names to wikipedia.org).
     pub wikipedia_bios: bool,
+    /// Look up animated album covers on Apple Music (sends artist and album names to apple.com).
+    pub animated_covers: bool,
 }
 
 impl Default for MetadataSettings {
     fn default() -> Self {
-        Self { wikipedia_bios: true }
+        Self { wikipedia_bios: true, animated_covers: true }
     }
 }
 
@@ -73,14 +89,66 @@ pub struct PlaylistsResult {
     pub notes: Vec<String>,
 }
 
+/// The listening history Echoes keeps, with the account it belongs to.
+#[derive(Default)]
+struct History {
+    account: Option<String>,
+    observed: Observed,
+}
+
 pub struct MetadataService {
     app: AppHandle,
     http: reqwest::Client,
+    /// Pages and lookups. Spotify pages are keyed per account (`u:<uid>:…`);
+    /// public lookups (lyrics, bios, animated covers) are shared.
     cache: Cache,
     web: SpotifyWeb,
     kworb: kworb::Kworb,
-    observed: Arc<Mutex<Observed>>,
+    observed: Arc<Mutex<History>>,
     last_save: Mutex<(Instant, u64)>,
+    /// Keys being refreshed in the background (so each is fetched once).
+    refreshing: Mutex<HashSet<String>>,
+    /// The track and next track prefetched last.
+    prefetched: Mutex<(String, String)>,
+    /// Wakes the library prefetch loop (sign-in, account switch).
+    prefetch_now: tokio::sync::Notify,
+}
+
+fn observed_path(app: &AppHandle) -> Option<PathBuf> {
+    crate::account::data_dir(app).map(|d| d.join(OBSERVED_FILE))
+}
+
+fn load_observed(path: Option<PathBuf>) -> Observed {
+    path.and_then(|p| std::fs::read_to_string(p).ok()).and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+}
+
+/// Moves the listening history from before 0.2.0 to the active account.
+pub fn claim_legacy_history(app: &AppHandle) {
+    let (Some(old), Some(new)) = (app.path().app_data_dir().ok().map(|d| d.join(OBSERVED_FILE)), observed_path(app)) else { return };
+    if old.is_file() && !new.exists() {
+        if let Some(d) = new.parent() {
+            let _ = std::fs::create_dir_all(d);
+        }
+        if std::fs::rename(&old, &new).is_ok() {
+            if let Some(svc) = app.try_state::<MetadataService>() {
+                svc.load_history();
+            }
+        }
+    }
+}
+
+/// `web:album:ID` → the page it belongs to, for the frontend.
+fn scope_of(tail: &str) -> String {
+    match tail.split(':').collect::<Vec<_>>().as_slice() {
+        ["web", "playlists"] => "playlists".into(),
+        ["web", "liked"] => LIKED_SONGS_URI.into(),
+        ["web", kind, id] => format!("spotify:{kind}:{id}"),
+        _ => tail.into(),
+    }
+}
+
+fn is_partial(v: &Value) -> bool {
+    v["notes"].as_array().is_some_and(|n| n.iter().any(|x| x.as_str().is_some_and(|s| s.starts_with(spotify_web::PARTIAL_PREFIX))))
 }
 
 impl MetadataService {
@@ -91,23 +159,18 @@ impl MetadataService {
             .build()
             .unwrap_or_default();
         let cache_dir = app.path().app_cache_dir().ok().map(|d| d.join("metadata"));
-        let observed = Self::observed_path(&app)
-            .and_then(|p| std::fs::read_to_string(p).ok())
-            .and_then(|s| serde_json::from_str::<Observed>(&s).ok())
-            .unwrap_or_default();
         Self {
             web: SpotifyWeb::new(app.clone(), http.clone()),
             kworb: kworb::Kworb::new(http.clone(), cache_dir.clone()),
             cache: Cache::new(cache_dir),
             http,
-            observed: Arc::new(Mutex::new(observed)),
+            observed: Arc::new(Mutex::new(History::default())),
             last_save: Mutex::new((Instant::now(), 0)),
+            refreshing: Mutex::default(),
+            prefetched: Mutex::default(),
+            prefetch_now: tokio::sync::Notify::new(),
             app,
         }
-    }
-
-    fn observed_path(app: &AppHandle) -> Option<PathBuf> {
-        app.path().app_data_dir().ok().map(|d| d.join(OBSERVED_FILE))
     }
 
     fn settings_path(&self) -> Option<PathBuf> {
@@ -129,14 +192,41 @@ impl MetadataService {
         std::fs::write(path, serde_json::to_string_pretty(s).map_err(|e| e.to_string())?).map_err(|e| e.to_string())
     }
 
+    // ---------- Accounts ----------
+
+    /// The active account changed: forget everything in memory that was the
+    /// previous account's, and load this one's history.
+    pub fn switch_account(&self) {
+        self.flush();
+        self.web.forget_session();
+        self.cache.forget_memory();
+        *self.prefetched.lock().unwrap() = Default::default();
+        self.load_history();
+        self.prefetch_now.notify_one();
+    }
+
+    fn load_history(&self) {
+        let account = crate::account::active();
+        let observed = if account.is_some() { load_observed(observed_path(&self.app)) } else { Observed::default() };
+        *self.observed.lock().unwrap() = History { account, observed };
+    }
+
+    /// A cache key for the active account's Spotify data.
+    fn user_key(&self, tail: &str) -> Option<String> {
+        crate::account::active().map(|uid| format!("u:{uid}:{tail}"))
+    }
+
     // ---------- Observed catalog ----------
 
     /// Called for every playback snapshot Soloist produces.
     pub fn observe(&self, snapshot: &PlaybackSnapshot) {
         let revision = {
-            let mut o = self.observed.lock().unwrap();
-            o.observe(snapshot);
-            o.revision
+            let mut h = self.observed.lock().unwrap();
+            if h.account.is_none() {
+                return;
+            }
+            h.observed.observe(snapshot);
+            h.observed.revision
         };
         let due = {
             let mut last = self.last_save.lock().unwrap();
@@ -149,13 +239,22 @@ impl MetadataService {
         if due {
             self.save_observed_in_background();
         }
+        self.prefetch_playing(snapshot);
     }
 
     fn save_observed_in_background(&self) {
-        let Some(path) = Self::observed_path(&self.app) else { return };
+        let Some(path) = observed_path(&self.app) else { return };
+        let account = crate::account::active();
         let observed = self.observed.clone();
         std::thread::spawn(move || {
-            let text = serde_json::to_string(&*observed.lock().unwrap());
+            let text = {
+                let h = observed.lock().unwrap();
+                // The account changed since: this file isn't theirs.
+                if h.account != account {
+                    return;
+                }
+                serde_json::to_string(&h.observed)
+            };
             if let (Ok(text), Some(dir)) = (text, path.parent()) {
                 let _ = std::fs::create_dir_all(dir);
                 let tmp = path.with_extension("json.tmp");
@@ -166,10 +265,12 @@ impl MetadataService {
         });
     }
 
-    /// Saves now (on exit).
+    /// Saves now (on exit and before switching accounts).
     pub fn flush(&self) {
-        let Some(path) = Self::observed_path(&self.app) else { return };
-        if let Ok(text) = serde_json::to_string(&*self.observed.lock().unwrap()) {
+        let h = self.observed.lock().unwrap();
+        let Some(uid) = h.account.as_deref() else { return };
+        let Some(path) = self.app.path().app_data_dir().ok().map(|d| d.join("accounts").join(uid).join(OBSERVED_FILE)) else { return };
+        if let Ok(text) = serde_json::to_string(&h.observed) {
             if let Some(dir) = path.parent() {
                 let _ = std::fs::create_dir_all(dir);
             }
@@ -178,41 +279,209 @@ impl MetadataService {
     }
 
     fn annotate(&self, rows: &mut [TrackRow]) {
-        self.observed.lock().unwrap().annotate(rows);
+        self.observed.lock().unwrap().observed.annotate(rows);
     }
 
-    // ---------- Cached Web API calls ----------
+    // ---------- Spotify pages: disk first, refreshed in the background ----------
 
-    /// Fresh cache → value; otherwise fetch; on failure fall back to stale.
-    async fn cached<T, F, Fut>(&self, key: &str, ttl: Duration, fetch: F) -> Result<T, String>
-    where
-        T: Serialize + serde::de::DeserializeOwned + Clone,
-        F: FnOnce() -> Fut,
-        Fut: std::future::Future<Output = Result<T, String>>,
-    {
-        let stale = match self.cache.get::<T>(key, ttl) {
-            Hit::Fresh(v) => return Ok(v),
-            Hit::Stale(v) => Some(v),
+    /// Fetches one Spotify page by its cache key (`web:playlist:ID`, …).
+    async fn fetch_web(&self, tail: &str) -> Result<Value, String> {
+        let parts: Vec<&str> = tail.split(':').collect();
+        let value = match parts.as_slice() {
+            ["web", "playlists"] => serde_json::to_value(self.web.playlists().await?),
+            ["web", "liked"] => serde_json::to_value(self.web.liked_songs().await?),
+            ["web", "playlist", id] => serde_json::to_value(self.web.playlist(id).await?),
+            ["web", "album", id] => serde_json::to_value(self.web.album(id).await?),
+            ["web", "track", id] => serde_json::to_value(self.web.track(id).await?),
+            ["web", "artist", id] => {
+                let mut page = self.web.artist(id).await?;
+                self.tidy_releases(&mut page).await;
+                serde_json::to_value(page)
+            }
+            _ => return Err(format!("Unknown page {tail}.")),
+        };
+        value.map_err(|e| e.to_string())
+    }
+
+    /// Fetches `tail` now and stores it (unless it came back partial).
+    async fn fetch_and_store(&self, tail: &str) -> Result<Value, String> {
+        let key = self.user_key(tail).ok_or("No Echoes account is signed in.")?;
+        let value = self.fetch_web(tail).await?;
+        if crate::account::active().is_some_and(|uid| key.starts_with(&format!("u:{uid}:"))) && !is_partial(&value) {
+            self.cache.put(&key, &value);
+        }
+        Ok(value)
+    }
+
+    /// A Spotify page from the disk cache when there is one (stale or not),
+    /// refreshed quietly in the background when it's older than `ttl`.
+    async fn web_page<T: serde::de::DeserializeOwned>(&self, tail: &str, ttl: Duration) -> Result<T, String> {
+        let key = self.user_key(tail).ok_or("No Echoes account is signed in.")?;
+        let value = match self.cache.get::<Value>(&key, ttl) {
+            Hit::Fresh(v) => v,
+            Hit::Stale(v) => {
+                self.refresh_in_background(tail);
+                v
+            }
+            Hit::Miss => self.fetch_and_store(tail).await?,
+        };
+        serde_json::from_value(value).map_err(|e| e.to_string())
+    }
+
+    /// Whether `tail` is missing or older than `ttl` in the cache.
+    fn needs_fetch(&self, tail: &str, ttl: Duration) -> bool {
+        self.user_key(tail).is_some_and(|k| !matches!(self.cache.get::<Value>(&k, ttl), Hit::Fresh(_)))
+    }
+
+    /// Refreshes `tail`, and tells the frontend when it changed.
+    async fn refresh(&self, tail: &str) -> Result<(), String> {
+        let Some(key) = self.user_key(tail) else { return Ok(()) };
+        if !self.refreshing.lock().unwrap().insert(key.clone()) {
+            return Ok(()); // already on its way
+        }
+        let before = match self.cache.get::<Value>(&key, Duration::ZERO) {
+            Hit::Fresh(v) | Hit::Stale(v) => Some(v),
             Hit::Miss => None,
         };
-        match fetch().await {
-            Ok(v) => {
-                self.cache.put(key, &v);
-                Ok(v)
-            }
-            Err(e) => stale.ok_or(e),
+        let result = self.fetch_and_store(tail).await;
+        self.refreshing.lock().unwrap().remove(&key);
+        let value = result?;
+        if before.as_ref() != Some(&value) {
+            let _ = self.app.emit(EVENT_UPDATED, serde_json::json!({ "scope": scope_of(tail) }));
         }
+        Ok(())
     }
 
-    /// A page that's missing data because a request failed isn't kept.
-    fn forget_if_partial(&self, key: &str, notes: &[String]) {
-        if notes.iter().any(|n| n.starts_with(spotify_web::PARTIAL_PREFIX)) {
-            self.cache.remove(key);
+    fn refresh_in_background(&self, tail: &str) {
+        let app = self.app.clone();
+        let tail = tail.to_string();
+        tauri::async_runtime::spawn(async move {
+            let svc = app.state::<MetadataService>();
+            let _ = svc.refresh(&tail).await;
+        });
+    }
+
+    /// Artist pages: drop singles that are just songs from an album or EP,
+    /// and tell EPs apart from singles. Needs each album's and EP's songs,
+    /// which are cached as album pages (so those open instantly too).
+    async fn tidy_releases(&self, page: &mut ArtistPage) {
+        releases::mark_eps(&mut page.singles);
+        if page.singles.is_empty() {
+            return;
         }
+        let collections: Vec<String> = page
+            .albums
+            .iter()
+            .chain(page.singles.iter().filter(|a| a.album_type.as_deref() == Some(releases::EP)))
+            .filter_map(|a| a.uri.strip_prefix("spotify:album:").map(String::from))
+            .collect();
+        let tracks: Vec<Vec<String>> = stream::iter(collections)
+            .map(|id| async move {
+                self.web_page::<AlbumPage>(&format!("web:album:{id}"), TTL_ALBUM)
+                    .await
+                    .map(|p| p.tracks.into_iter().map(|t| t.title).collect())
+                    .unwrap_or_default()
+            })
+            .buffer_unordered(PARALLEL_ALBUMS)
+            .collect()
+            .await;
+        let titles: Vec<String> = tracks.into_iter().flatten().collect();
+        releases::drop_album_singles(&mut page.singles, &titles);
+        releases::dedupe(&mut page.albums);
+        releases::dedupe(&mut page.singles);
     }
 
     fn web_ready(&self) -> bool {
-        self.web.signed_in()
+        crate::account::active().is_some() && self.web.signed_in()
+    }
+
+    // ---------- Prefetch ----------
+
+    /// Runs for as long as Echoes does: keeps the library's playlists on disk
+    /// so they open instantly. Wakes every half hour, and on sign-in.
+    pub async fn prefetch_loop(app: AppHandle) {
+        loop {
+            {
+                let svc = app.state::<MetadataService>();
+                svc.prefetch_library().await;
+            }
+            let svc = app.state::<MetadataService>();
+            let _ = tokio::time::timeout(PREFETCH_EVERY, svc.prefetch_now.notified()).await;
+        }
+    }
+
+    async fn prefetch_library(&self) {
+        let account = crate::account::active();
+        let still_here = || crate::account::active() == account;
+        if self.web_ready() {
+            if self.needs_fetch("web:playlists", TTL_LIBRARY) {
+                let _ = self.refresh("web:playlists").await;
+            }
+            let lists: Vec<PlaylistSummary> = self.web_page("web:playlists", Duration::MAX).await.unwrap_or_default();
+            for p in lists {
+                if !still_here() || !self.web_ready() {
+                    return;
+                }
+                let tail = if p.uri == LIKED_SONGS_URI {
+                    "web:liked".to_string()
+                } else if let Some(id) = p.uri.strip_prefix("spotify:playlist:") {
+                    format!("web:playlist:{id}")
+                } else {
+                    continue;
+                };
+                if self.needs_fetch(&tail, TTL_LIBRARY) {
+                    let _ = self.refresh(&tail).await;
+                    tokio::time::sleep(PREFETCH_GAP).await;
+                }
+            }
+        }
+        // Kworb's chart is the same for everyone; one walk a day keeps it on disk.
+        let _ = self.kworb.lookup("0000000000000000000000").await;
+    }
+
+    /// When a new song starts: its lyrics, artist, album and animated cover,
+    /// and the next song's lyrics and cover, so they're ready when wanted.
+    fn prefetch_playing(&self, s: &PlaybackSnapshot) {
+        let Some(track) = s.track.clone().filter(|t| t.uri.starts_with("spotify:track:")) else { return };
+        let next = s.queue.first().map(|q| q.track.clone()).filter(|t| t.uri.starts_with("spotify:track:"));
+        {
+            let mut last = self.prefetched.lock().unwrap();
+            let key = (track.uri.clone(), next.as_ref().map(|t| t.uri.clone()).unwrap_or_default());
+            if *last == key {
+                return;
+            }
+            *last = key;
+        }
+        let app = self.app.clone();
+        tauri::async_runtime::spawn(async move {
+            let svc = app.state::<MetadataService>();
+            let _ = svc.lyrics(lyrics_query(&track)).await;
+            let _ = svc.motion_cover_for(&track).await;
+            if let Some(a) = track.artists.first().filter(|a| a.uri.starts_with("spotify:artist:")) {
+                let _ = svc.artist(&a.uri, Some(a.name.clone())).await;
+                let _ = svc.kworb.lookup(a.uri.trim_start_matches("spotify:artist:")).await;
+            }
+            if let Some(album) = track.album.as_ref().filter(|a| a.uri.starts_with("spotify:album:")) {
+                let _ = svc.album(&album.uri).await;
+            }
+            if let Some(next) = next {
+                let _ = svc.lyrics(lyrics_query(&next)).await;
+                let _ = svc.motion_cover_for(&next).await;
+            }
+        });
+    }
+
+    async fn motion_cover_for(&self, t: &Track) -> Option<String> {
+        let (artist, album) = (t.artists.first()?, t.album.as_ref()?);
+        self.motion_cover(&artist.name, &album.name).await.ok().flatten()
+    }
+
+    /// An animated album cover (HLS `.m3u8`) from Apple Music, when it has one.
+    pub async fn motion_cover(&self, artist: &str, album: &str) -> Result<Option<String>, String> {
+        if !self.settings().animated_covers {
+            return Ok(None);
+        }
+        motion::lookup(&self.http, &self.cache, artist, album).await
     }
 
     // ---------- Pages ----------
@@ -220,14 +489,15 @@ impl MetadataService {
     pub async fn playlists(&self) -> PlaylistsResult {
         let mut notes = vec![];
         if self.web_ready() {
-            match self.cached("web:playlists", TTL_LIBRARY, || self.web.playlists()).await {
+            match self.web_page("web:playlists", TTL_LIBRARY).await {
                 Ok(playlists) => return PlaylistsResult { playlists, source: Source::Spotify, notes },
                 Err(e) => notes.push(format!("Couldn't load your Spotify playlists: {e}")),
             }
         } else {
             notes.push(NOTE_CONNECT.into());
         }
-        let o = self.observed.lock().unwrap();
+        let h = self.observed.lock().unwrap();
+        let o = &h.observed;
         let mut playlists: Vec<PlaylistSummary> = o
             .playlists
             .values()
@@ -248,11 +518,10 @@ impl MetadataService {
         let mut notes = vec![];
         if self.web_ready() {
             let result = if uri == LIKED_SONGS_URI {
-                self.cached("web:liked", TTL_LIBRARY, || self.web.liked_songs()).await
+                self.web_page::<PlaylistPage>("web:liked", TTL_LIBRARY).await
             } else {
                 let (_, id) = split_uri(uri).filter(|(k, _)| *k == "playlist").ok_or("Not a playlist link.")?;
-                let key = format!("web:playlist:{id}");
-                self.cached(&key, TTL_LIBRARY, || self.web.playlist(id)).await
+                self.web_page::<PlaylistPage>(&format!("web:playlist:{id}"), TTL_LIBRARY).await
             };
             match result {
                 Ok(mut page) => {
@@ -264,7 +533,8 @@ impl MetadataService {
         } else {
             notes.push(NOTE_CONNECT.into());
         }
-        let o = self.observed.lock().unwrap();
+        let h = self.observed.lock().unwrap();
+        let o = &h.observed;
         let p = o.playlists.get(uri).ok_or_else(|| {
             if self.web_ready() { notes.join(" ") } else { "This playlist hasn't played in Echoes Music yet. Connect Spotify to open any playlist.".into() }
         })?;
@@ -288,10 +558,8 @@ impl MetadataService {
         let (_, id) = split_uri(uri).filter(|(k, _)| *k == "album").ok_or("Not an album link.")?;
         let mut notes = vec![];
         if self.web_ready() {
-            let key = format!("web:album:{id}");
-            match self.cached(&key, TTL_ALBUM, || self.web.album(id)).await {
+            match self.web_page::<AlbumPage>(&format!("web:album:{id}"), TTL_ALBUM).await {
                 Ok(mut page) => {
-                    self.forget_if_partial(&key, &page.notes);
                     self.annotate(&mut page.tracks);
                     page.notes.push(NOTE_LISTENERS.into());
                     return Ok(page);
@@ -301,7 +569,8 @@ impl MetadataService {
         } else {
             notes.push(NOTE_CONNECT.into());
         }
-        let o = self.observed.lock().unwrap();
+        let h = self.observed.lock().unwrap();
+        let o = &h.observed;
         let a = o.albums.get(uri).ok_or("This album hasn't played in Echoes Music yet. Connect Spotify to open any album.")?;
         Ok(AlbumPage {
             album: AlbumSummary {
@@ -311,6 +580,7 @@ impl MetadataService {
                 image: a.image.clone(),
                 release_date: None,
                 artists: a.artists.clone(),
+                total_tracks: None,
             },
             label: None,
             total_tracks: None,
@@ -325,10 +595,9 @@ impl MetadataService {
         let (_, id) = split_uri(uri).filter(|(k, _)| *k == "track").ok_or("Not a track link.")?;
         let mut notes = vec![];
         if self.web_ready() {
-            let key = format!("web:track:{id}");
-            match self.cached(&key, TTL_ALBUM, || self.web.track(id)).await {
+            match self.web_page::<TrackRow>(&format!("web:track:{id}"), TTL_ALBUM).await {
                 Ok(mut track) => {
-                    track.your_plays = self.observed.lock().unwrap().plays_of(&track.uri);
+                    track.your_plays = self.observed.lock().unwrap().observed.plays_of(&track.uri);
                     let album = match track.album.as_ref() {
                         Some(a) => self.album(&a.uri).await.ok(),
                         None => None,
@@ -339,7 +608,8 @@ impl MetadataService {
             }
         }
         let (track, album_uri) = {
-            let o = self.observed.lock().unwrap();
+            let h = self.observed.lock().unwrap();
+        let o = &h.observed;
             let row = o.rows(&[uri.to_string()]).pop().ok_or("This song hasn't played in Echoes Music yet.")?;
             let album_uri = row.album.as_ref().map(|a| a.uri.clone());
             (row, album_uri)
@@ -349,6 +619,27 @@ impl MetadataService {
             None => None,
         };
         Ok(TrackPage { track, album, source: Source::Observed, notes })
+    }
+
+    /// Shared (not per-account) lookups: fresh → value; otherwise fetch; on failure, stale.
+    async fn cached<T, F, Fut>(&self, key: &str, ttl: Duration, fetch: F) -> Result<T, String>
+    where
+        T: Serialize + serde::de::DeserializeOwned + Clone,
+        F: FnOnce() -> Fut,
+        Fut: std::future::Future<Output = Result<T, String>>,
+    {
+        let stale = match self.cache.get::<T>(key, ttl) {
+            Hit::Fresh(v) => return Ok(v),
+            Hit::Stale(v) => Some(v),
+            Hit::Miss => None,
+        };
+        match fetch().await {
+            Ok(v) => {
+                self.cache.put(key, &v);
+                Ok(v)
+            }
+            Err(e) => stale.ok_or(e),
+        }
     }
 
     async fn bio(&self, name: &str) -> Option<(Bio, Option<String>)> {
@@ -371,12 +662,8 @@ impl MetadataService {
         let mut notes = vec![];
         let mut page = None;
         if self.web_ready() {
-            let key = format!("web:artist:{id}");
-            match self.cached(&key, TTL_ARTIST, || self.web.artist(id)).await {
-                Ok(p) => {
-                    self.forget_if_partial(&key, &p.notes);
-                    page = Some(p)
-                }
+            match self.web_page::<ArtistPage>(&format!("web:artist:{id}"), TTL_ARTIST).await {
+                Ok(p) => page = Some(p),
                 Err(e) => notes.push(format!("Spotify: {e}")),
             }
         } else {
@@ -408,7 +695,8 @@ impl MetadataService {
     }
 
     fn observed_artist(&self, uri: &str, name_hint: Option<String>) -> ArtistPage {
-        let o = self.observed.lock().unwrap();
+        let h = self.observed.lock().unwrap();
+        let o = &h.observed;
         let c = o.artists.get(uri);
         let mut top = c.map(|c| o.rows(&c.tracks)).unwrap_or_default();
         top.sort_by(|a, b| b.your_plays.cmp(&a.your_plays));
@@ -425,6 +713,7 @@ impl MetadataService {
                         image: a.image.clone(),
                         release_date: None,
                         artists: a.artists.clone(),
+                        total_tracks: None,
                     })
                     .collect()
             })
@@ -478,9 +767,9 @@ impl MetadataService {
     }
 
     pub fn profile_stats(&self) -> observed::ProfileStats {
-        let o = self.observed.lock().unwrap();
-        let mut stats = o.stats(10);
-        o.annotate(&mut stats.top_tracks);
+        let h = self.observed.lock().unwrap();
+        let mut stats = h.observed.stats(10);
+        h.observed.annotate(&mut stats.top_tracks);
         stats
     }
 
@@ -488,6 +777,24 @@ impl MetadataService {
 
     pub fn web_status(&self) -> WebStatus {
         self.web.status()
+    }
+
+    /// Drops the active account's cached Spotify pages (after connecting or disconnecting).
+    fn forget_spotify_pages(&self) {
+        if let Some(prefix) = self.user_key("") {
+            self.cache.clear_prefix(&prefix);
+        }
+        self.prefetch_now.notify_one();
+    }
+}
+
+fn lyrics_query(t: &Track) -> lrclib::LyricsQuery {
+    lrclib::LyricsQuery {
+        uri: t.uri.clone(),
+        title: t.title.clone(),
+        artist: t.artists.first().map(|a| a.name.clone()).unwrap_or_default(),
+        album: t.album.as_ref().map(|a| a.name.clone()),
+        duration_ms: t.duration_ms,
     }
 }
 
@@ -527,6 +834,12 @@ pub async fn metadata_monthly_listeners(svc: Svc<'_>, uri: String) -> Result<Opt
     svc.kworb.lookup(id).await
 }
 
+/// An animated cover (`.m3u8`) for the album, or None to show the normal cover.
+#[tauri::command]
+pub async fn metadata_motion_cover(svc: Svc<'_>, artist: String, album: String) -> Result<Option<String>, String> {
+    svc.motion_cover(&artist, &album).await
+}
+
 #[tauri::command]
 pub async fn metadata_track(svc: Svc<'_>, uri: String) -> Result<TrackPage, String> {
     svc.track(&uri).await
@@ -552,6 +865,23 @@ pub fn metadata_save_settings(svc: Svc<'_>, settings: MetadataSettings) -> Resul
     svc.save_settings(&settings)
 }
 
+/// Which songs are in the user's Spotify Liked Songs (empty when Spotify isn't connected).
+#[tauri::command]
+pub async fn spotify_web_liked_contains(svc: Svc<'_>, uris: Vec<String>) -> Result<Vec<bool>, String> {
+    if !svc.web.signed_in() {
+        return Ok(Vec::new());
+    }
+    svc.web.liked_contains(&uris).await
+}
+
+/// Likes or unlikes a song on Spotify, then refreshes the cached Liked Songs page.
+#[tauri::command]
+pub async fn spotify_web_set_liked(svc: Svc<'_>, uri: String, liked: bool) -> Result<(), String> {
+    svc.web.set_liked(&uri, liked).await?;
+    svc.refresh_in_background("web:liked");
+    Ok(())
+}
+
 #[tauri::command]
 pub fn spotify_web_status(svc: Svc<'_>) -> WebStatus {
     svc.web_status()
@@ -560,21 +890,21 @@ pub fn spotify_web_status(svc: Svc<'_>) -> WebStatus {
 #[tauri::command]
 pub fn spotify_web_set_client_id(svc: Svc<'_>, client_id: String) -> Result<WebStatus, String> {
     svc.web.set_client_id(&client_id)?;
-    svc.cache.clear();
+    svc.forget_spotify_pages();
     Ok(svc.web_status())
 }
 
 #[tauri::command]
 pub fn spotify_web_use_builtin(svc: Svc<'_>) -> Result<WebStatus, String> {
     svc.web.use_builtin()?;
-    svc.cache.clear();
+    svc.forget_spotify_pages();
     Ok(svc.web_status())
 }
 
 #[tauri::command]
 pub async fn spotify_web_sign_in(svc: Svc<'_>) -> Result<WebStatus, String> {
     let status = svc.web.sign_in().await?;
-    svc.cache.clear();
+    svc.forget_spotify_pages();
     Ok(status)
 }
 
@@ -589,6 +919,6 @@ pub async fn spotify_web_refresh_status(svc: Svc<'_>) -> Result<WebStatus, Strin
 #[tauri::command]
 pub fn spotify_web_sign_out(svc: Svc<'_>) -> WebStatus {
     svc.web.sign_out();
-    svc.cache.clear();
+    svc.forget_spotify_pages();
     svc.web_status()
 }

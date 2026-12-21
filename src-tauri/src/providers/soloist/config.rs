@@ -1,9 +1,17 @@
 //! Soloist setup: where soloist.exe is, the device name, and the API key.
 //!
-//! - Settings live in `<app config dir>/soloist.json` (outside the repo).
-//! - The API key lives in Windows Credential Manager, never in a file, and
-//!   is never sent back to the frontend. `SOLOIST_API_KEY` in the
-//!   environment overrides it (handy for development).
+//! Per Echoes account (see `crate::account`), so a new account never uses
+//! someone else's Soloist pairing:
+//! - Settings live in `<app config dir>/accounts/<uid>/soloist.json`.
+//! - Soloist's own data folder (its Spotify pairing) is
+//!   `<app data dir>/accounts/<uid>/soloist`, unless the account took over
+//!   the shared one from before 0.2.0.
+//! - The API key lives in the OS credential store under `api-key:<uid>`,
+//!   never in a file, and is never sent back to the frontend.
+//!   `SOLOIST_API_KEY` in the environment overrides it (for development).
+//!
+//! Only where soloist.exe is (`soloist-exe.json`) is shared: it's the same
+//! program for everyone on this PC.
 
 use std::path::{Path, PathBuf};
 
@@ -11,6 +19,8 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager};
 
 const CONFIG_FILE: &str = "soloist.json";
+const EXE_FILE: &str = "soloist-exe.json";
+const DATA_FOLDER: &str = "soloist";
 const KEYRING_SERVICE: &str = "com.echoesmusic.app/soloist";
 const KEYRING_USER: &str = "api-key";
 pub const ENV_API_KEY: &str = "SOLOIST_API_KEY";
@@ -56,33 +66,96 @@ pub fn startup_volume(config: &SoloistConfig) -> u8 {
 }
 
 fn config_path(app: &AppHandle) -> Result<PathBuf, String> {
-    let dir = app.path().app_config_dir().map_err(|e| e.to_string())?;
-    Ok(dir.join(CONFIG_FILE))
+    crate::account::config_dir(app).map(|d| d.join(CONFIG_FILE)).ok_or_else(|| "No Echoes account is signed in.".into())
 }
 
-pub fn load(app: &AppHandle) -> SoloistConfig {
-    config_path(app)
-        .ok()
-        .and_then(|p| std::fs::read_to_string(p).ok())
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default()
+fn legacy_path(app: &AppHandle) -> Option<PathBuf> {
+    app.path().app_config_dir().ok().map(|d| d.join(CONFIG_FILE))
 }
 
-pub fn save(app: &AppHandle, config: &SoloistConfig) -> Result<(), String> {
-    let path = config_path(app)?;
+fn exe_path_file(app: &AppHandle) -> Option<PathBuf> {
+    app.path().app_config_dir().ok().map(|d| d.join(EXE_FILE))
+}
+
+fn read_json<T: serde::de::DeserializeOwned>(path: Option<PathBuf>) -> Option<T> {
+    path.and_then(|p| std::fs::read_to_string(p).ok()).and_then(|s| serde_json::from_str(&s).ok())
+}
+
+fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<(), String> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
-    let json = serde_json::to_string_pretty(config).map_err(|e| e.to_string())?;
-    std::fs::write(path, json).map_err(|e| e.to_string())
+    std::fs::write(path, serde_json::to_string_pretty(value).map_err(|e| e.to_string())?).map_err(|e| e.to_string())
 }
 
-/// Soloist's data directory (device identity, stored session, ws.addr/ws.port).
-pub fn data_dir(config: &SoloistConfig) -> Option<PathBuf> {
-    config
-        .data_dir
-        .clone()
-        .or_else(|| std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join("soloist").join("data")))
+#[derive(Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+struct ExeFile {
+    exe_path: Option<PathBuf>,
+}
+
+/// Where soloist.exe was last chosen on this PC (by any account).
+fn shared_exe(app: &AppHandle) -> Option<PathBuf> {
+    read_json::<ExeFile>(exe_path_file(app))
+        .and_then(|f| f.exe_path)
+        .or_else(|| read_json::<SoloistConfig>(legacy_path(app)).and_then(|c| c.exe_path))
+}
+
+/// The active account's Soloist setup (defaults when none is signed in).
+pub fn load(app: &AppHandle) -> SoloistConfig {
+    let mut c: SoloistConfig = read_json(config_path(app).ok()).unwrap_or_default();
+    if c.exe_path.is_none() {
+        c.exe_path = shared_exe(app);
+    }
+    c
+}
+
+pub fn save(app: &AppHandle, config: &SoloistConfig) -> Result<(), String> {
+    write_json(&config_path(app)?, config)?;
+    if let (Some(exe), Some(file)) = (config.exe_path.clone(), exe_path_file(app)) {
+        let _ = write_json(&file, &ExeFile { exe_path: Some(exe) });
+    }
+    Ok(())
+}
+
+/// Soloist's data directory (device identity, stored session, ws.addr/ws.port)
+/// for the active account.
+pub fn data_dir(app: &AppHandle, config: &SoloistConfig) -> Option<PathBuf> {
+    config.data_dir.clone().or_else(|| crate::account::data_dir(app).map(|d| d.join(DATA_FOLDER)))
+}
+
+/// The folder Soloist used by default before 0.2.0 (shared by everyone).
+fn legacy_data_dir() -> Option<PathBuf> {
+    std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join("soloist").join("data"))
+}
+
+/// A Soloist setup from before 0.2.0 that was finished or has a key.
+pub fn legacy_exists(app: &AppHandle) -> bool {
+    legacy_entry().and_then(|e| e.get_password().ok()).is_some_and(|k| !k.is_empty())
+        || read_json::<SoloistConfig>(legacy_path(app)).is_some_and(|c| c.onboarding_done)
+}
+
+/// Moves the shared Soloist setup, key and pairing to the active account.
+pub fn claim_legacy(app: &AppHandle) -> Result<(), String> {
+    if let Some(legacy) = legacy_entry() {
+        if let Ok(key) = legacy.get_password() {
+            if !key.is_empty() {
+                entry()?.set_password(&key).map_err(|e| format!("Couldn't save the key: {e}"))?;
+            }
+            let _ = legacy.delete_credential();
+        }
+    }
+    if let Some(mut c) = read_json::<SoloistConfig>(legacy_path(app)) {
+        // Keep using the folder that holds the existing pairing.
+        if c.data_dir.is_none() {
+            c.data_dir = legacy_data_dir();
+        }
+        save(app, &c)?;
+        if let Some(p) = legacy_path(app) {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -169,7 +242,12 @@ pub enum KeySource {
 }
 
 fn entry() -> Result<keyring::Entry, String> {
-    keyring::Entry::new(KEYRING_SERVICE, KEYRING_USER).map_err(|e| e.to_string())
+    let user = crate::account::keyring_user(KEYRING_USER).ok_or("No Echoes account is signed in.")?;
+    keyring::Entry::new(KEYRING_SERVICE, &user).map_err(|e| e.to_string())
+}
+
+fn legacy_entry() -> Option<keyring::Entry> {
+    keyring::Entry::new(KEYRING_SERVICE, KEYRING_USER).ok()
 }
 
 fn env_key() -> Option<String> {

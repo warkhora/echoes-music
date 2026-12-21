@@ -3,8 +3,10 @@
 //! - Sign-in: Authorization Code with PKCE in the default browser, redirected
 //!   to a one-off loopback server (`http://127.0.0.1:<port>/callback`). No
 //!   client secret exists anywhere.
-//! - The Client ID is kept in `<app config dir>/metadata.json`; the refresh
-//!   token in Windows Credential Manager. Access tokens only live in memory.
+//! - Per Echoes account (see `crate::account`): the Client ID choice is kept
+//!   in `<app config dir>/accounts/<uid>/metadata.json`, the refresh token in
+//!   the OS credential store under `refresh-token:<uid>`. Access tokens only
+//!   live in memory and are dropped when the account changes.
 //! - Only documented, Personal-tier endpoints are used. Things Spotify doesn't
 //!   offer apps (monthly listeners, biographies, global play counts, artist
 //!   top tracks, followers) are left empty, not scraped.
@@ -15,6 +17,7 @@ use std::net::{TcpListener, TcpStream};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+use futures_util::stream::{self, StreamExt};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -30,7 +33,10 @@ pub const PARTIAL_PREFIX: &str = "Partly loaded: ";
 const API: &str = "https://api.spotify.com/v1";
 const AUTHORIZE: &str = "https://accounts.spotify.com/authorize";
 const TOKEN: &str = "https://accounts.spotify.com/api/token";
-const SCOPES: &str = "playlist-read-private playlist-read-collaborative user-library-read";
+/// `user-library-modify` lets the heart button save and remove Liked Songs.
+const SCOPES: &str = "playlist-read-private playlist-read-collaborative user-library-read user-library-modify";
+/// Spotify answers 403 to a library change when the sign-in predates that scope.
+const NEEDS_RECONNECT: &str = "To sync likes with Spotify, reconnect Spotify in Settings (Echoes now asks to manage your Liked Songs).";
 /// Register exactly this in the Spotify dashboard. (For PKCE, Spotify accepts
 /// any loopback port with this path, so a busy port falls back to a random one.)
 pub const REDIRECT_PORT: u16 = 43821;
@@ -53,7 +59,9 @@ const ARTIST_ALBUMS_PAGE: &str = "10";
 const MAX_ARTIST_ALBUMS: usize = 30;
 const MAX_ARTIST_SINGLES: usize = 20;
 /// Page caps, so a 10,000-song playlist doesn't mean 200 requests.
-const MAX_PLAYLIST_TRACKS: usize = 500;
+const MAX_PLAYLIST_TRACKS: usize = 3000;
+/// Pages of one list fetched at once.
+const PARALLEL_PAGES: usize = 6;
 const MAX_PLAYLISTS: usize = 200;
 
 pub fn redirect_uri(port: u16) -> String {
@@ -70,6 +78,11 @@ pub struct WebConfig {
 }
 
 fn config_path(app: &AppHandle) -> Option<std::path::PathBuf> {
+    crate::account::config_dir(app).map(|d| d.join(CONFIG_FILE))
+}
+
+/// Where versions before 0.2.0 kept the one shared copy.
+fn legacy_config_path(app: &AppHandle) -> Option<std::path::PathBuf> {
     app.path().app_config_dir().ok().map(|d| d.join(CONFIG_FILE))
 }
 
@@ -94,7 +107,35 @@ pub fn valid_client_id(id: &str) -> bool {
 }
 
 fn keyring_entry() -> Result<keyring::Entry, String> {
-    keyring::Entry::new(KEYRING_SERVICE, KEYRING_USER).map_err(|e| e.to_string())
+    let user = crate::account::keyring_user(KEYRING_USER).ok_or("No Echoes account is signed in.")?;
+    keyring::Entry::new(KEYRING_SERVICE, &user).map_err(|e| e.to_string())
+}
+fn legacy_keyring_entry() -> Option<keyring::Entry> {
+    keyring::Entry::new(KEYRING_SERVICE, KEYRING_USER).ok()
+}
+
+/// A Spotify sign-in saved by a version before 0.2.0 (shared by everyone on this PC).
+pub fn legacy_exists(app: &AppHandle) -> bool {
+    legacy_keyring_entry().and_then(|e| e.get_password().ok()).is_some_and(|t| !t.is_empty())
+        || legacy_config_path(app).is_some_and(|p| p.is_file())
+}
+
+/// Moves the shared sign-in and Client ID choice to the active account.
+pub fn claim_legacy(app: &AppHandle) -> Result<(), String> {
+    if let Some(legacy) = legacy_keyring_entry() {
+        if let Ok(token) = legacy.get_password() {
+            if !token.is_empty() {
+                store_refresh_token(&token)?;
+            }
+            let _ = legacy.delete_credential();
+        }
+    }
+    if let Some(old) = legacy_config_path(app).filter(|p| p.is_file()) {
+        let config: WebConfig = std::fs::read_to_string(&old).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+        save_config(app, &config)?;
+        let _ = std::fs::remove_file(old);
+    }
+    Ok(())
 }
 fn stored_refresh_token() -> Option<String> {
     keyring_entry().ok()?.get_password().ok().filter(|t| !t.is_empty())
@@ -120,8 +161,31 @@ pub fn code_challenge(verifier: &str) -> String {
 
 #[derive(Default)]
 struct Session {
+    /// The Echoes account the token below belongs to.
+    account: Option<String>,
     access_token: Option<(String, Instant)>,
     user_name: Option<String>,
+}
+
+impl Session {
+    /// Keeps a token only while its account is still the active one.
+    fn set_token(&mut self, account: Option<String>, token: String, expires_in: u64) {
+        if account.is_none() || account != crate::account::active() {
+            return;
+        }
+        if self.account != account {
+            *self = Session { account: account.clone(), ..Default::default() };
+        }
+        self.access_token = Some((token, Instant::now() + Duration::from_secs(expires_in.saturating_sub(60))));
+    }
+
+    fn user(&self) -> Option<String> {
+        self.user_name.clone().filter(|_| self.account.is_some() && self.account == crate::account::active())
+    }
+
+    fn token(&self) -> Option<&(String, Instant)> {
+        self.access_token.as_ref().filter(|_| self.account.is_some() && self.account == crate::account::active())
+    }
 }
 
 pub struct SpotifyWeb {
@@ -163,7 +227,7 @@ impl SpotifyWeb {
         WebStatus {
             configured: true,
             signed_in: self.signed_in(),
-            user_name: self.session.lock().unwrap().user_name.clone(),
+            user_name: self.session.lock().unwrap().user(),
             redirect_uri: redirect_uri(REDIRECT_PORT),
             built_in: own.is_none(),
             builtin_refused: load_config(&self.app).builtin_refused,
@@ -208,12 +272,18 @@ impl SpotifyWeb {
 
     pub fn sign_out(&self) {
         clear_refresh_token();
+        self.forget_session();
+    }
+
+    /// Drops what's in memory (the account changed); the saved sign-in stays.
+    pub fn forget_session(&self) {
         *self.session.lock().unwrap() = Session::default();
     }
 
     // ---------- Sign-in ----------
 
     pub async fn sign_in(&self) -> Result<WebStatus, String> {
+        let account = crate::account::active().ok_or("Sign in to Echoes Music first.")?;
         let client_id = self.client_id();
         let builtin = self.own_client_id().is_none();
         let listener = TcpListener::bind(("127.0.0.1", REDIRECT_PORT))
@@ -264,9 +334,11 @@ impl SpotifyWeb {
             .await
             .map_err(|e| e.to_string())?;
         let refresh = tokens.refresh_token.clone().ok_or("Spotify didn't return a refresh token.")?;
+        if crate::account::active().as_deref() != Some(account.as_str()) {
+            return Err("You switched Echoes accounts while connecting. Connect Spotify again.".into());
+        }
         store_refresh_token(&refresh)?;
-        self.session.lock().unwrap().access_token =
-            Some((tokens.access_token, Instant::now() + Duration::from_secs(tokens.expires_in.saturating_sub(60))));
+        self.session.lock().unwrap().set_token(Some(account), tokens.access_token, tokens.expires_in);
 
         if let Some(window) = self.app.get_webview_window("main") {
             let _ = window.unminimize();
@@ -293,19 +365,24 @@ impl SpotifyWeb {
             Err(e) if e == FORBIDDEN && self.own_client_id().is_none() => return Err(self.refuse_builtin()),
             r => r?,
         };
-        self.session.lock().unwrap().user_name = me["display_name"].as_str().or(me["id"].as_str()).map(String::from);
+        let mut session = self.session.lock().unwrap();
+        if session.account.is_none() || session.account != crate::account::active() {
+            return Ok(());
+        }
+        session.user_name = me["display_name"].as_str().or(me["id"].as_str()).map(String::from);
         Ok(())
     }
 
     async fn access_token(&self, force_refresh: bool) -> Result<String, String> {
         if !force_refresh {
-            if let Some((t, exp)) = &self.session.lock().unwrap().access_token {
+            if let Some((t, exp)) = self.session.lock().unwrap().token() {
                 if Instant::now() < *exp {
                     return Ok(t.clone());
                 }
             }
         }
         let _guard = self.refresh_lock.lock().await;
+        let account = crate::account::active();
         let client_id = self.client_id();
         let refresh = stored_refresh_token().ok_or("Spotify isn't connected.")?;
         let resp = self
@@ -321,31 +398,42 @@ impl SpotifyWeb {
             return Err("Your Spotify sign-in expired. Connect Spotify again.".into());
         }
         let tokens: TokenResponse = resp.error_for_status().map_err(|e| e.to_string())?.json().await.map_err(|e| e.to_string())?;
+        if account != crate::account::active() {
+            return Err("The Echoes account changed.".into());
+        }
         if let Some(new_refresh) = tokens.refresh_token.as_deref() {
             store_refresh_token(new_refresh)?; // PKCE refresh tokens rotate
         }
         let token = tokens.access_token.clone();
-        self.session.lock().unwrap().access_token =
-            Some((tokens.access_token, Instant::now() + Duration::from_secs(tokens.expires_in.saturating_sub(60))));
+        self.session.lock().unwrap().set_token(account, tokens.access_token, tokens.expires_in);
         Ok(token)
     }
 
     /// GET a Web API path, refreshing the token once on 401 and waiting once on 429.
     pub async fn get(&self, path: &str, query: &[(&str, String)]) -> Result<Value, String> {
+        self.request(reqwest::Method::GET, path, query).await
+    }
+
+    /// Any Web API call. An empty answer (PUT/DELETE) is `Value::Null`.
+    async fn request(&self, method: reqwest::Method, path: &str, query: &[(&str, String)]) -> Result<Value, String> {
         let mut refreshed = false;
         let mut waited = false;
         loop {
             let token = self.access_token(false).await?;
             let resp = self
                 .http
-                .get(format!("{API}{path}"))
+                .request(method.clone(), format!("{API}{path}"))
                 .bearer_auth(&token)
                 .query(query)
+                .header(reqwest::header::CONTENT_LENGTH, "0")
                 .send()
                 .await
                 .map_err(|e| format!("Couldn't reach Spotify: {e}"))?;
             match resp.status().as_u16() {
-                200..=299 => return resp.json().await.map_err(|e| e.to_string()),
+                200..=299 => {
+                    let body = resp.bytes().await.map_err(|e| e.to_string())?;
+                    return if body.iter().all(|b| b.is_ascii_whitespace()) { Ok(Value::Null) } else { serde_json::from_slice(&body).map_err(|e| e.to_string()) };
+                }
                 401 if !refreshed => {
                     refreshed = true;
                     self.access_token(true).await?;
@@ -369,7 +457,9 @@ impl SpotifyWeb {
         }
     }
 
-    /// Follows `next` links until `cap` items.
+    /// All items of a paged list, up to `cap`. After the first page the rest
+    /// are fetched a few at a time in parallel (offsets are known from `total`),
+    /// so a 1,000-song playlist takes about as long as a few pages.
     async fn paged(&self, path: &str, query: &[(&str, String)], items_key: Option<&str>, cap: usize) -> Result<(Vec<Value>, Option<u64>), String> {
         let mut first = self.get(path, query).await?;
         if let Some(k) = items_key {
@@ -377,20 +467,26 @@ impl SpotifyWeb {
         }
         let total = first["total"].as_u64();
         let mut items: Vec<Value> = first["items"].as_array().cloned().unwrap_or_default();
-        let mut next = first["next"].as_str().map(String::from);
-        while let Some(url) = next.take() {
-            if items.len() >= cap {
-                break;
+        let limit = first["limit"].as_u64().filter(|l| *l > 0).unwrap_or(items.len().max(1) as u64) as usize;
+        let wanted = total.map(|t| (t as usize).min(cap)).unwrap_or(items.len());
+        if first["next"].is_string() && items.len() < wanted {
+            let offsets: Vec<usize> = (items.len()..wanted).step_by(limit).collect();
+            let pages: Vec<Result<Value, String>> = stream::iter(offsets)
+                .map(|offset| {
+                    let mut q: Vec<(&str, String)> = query.iter().filter(|(k, _)| *k != "offset").cloned().collect();
+                    q.push(("offset", offset.to_string()));
+                    async move { self.get(path, &q).await }
+                })
+                .buffered(PARALLEL_PAGES)
+                .collect()
+                .await;
+            for page in pages {
+                let mut page = page?;
+                if let Some(k) = items_key {
+                    page = page[k].take();
+                }
+                items.extend(page["items"].as_array().cloned().unwrap_or_default());
             }
-            let Some(rest) = url.strip_prefix(API) else { break };
-            let (p, q) = rest.split_once('?').unwrap_or((rest, ""));
-            let pairs: Vec<(String, String)> = reqwest::Url::parse(&format!("http://x/?{q}"))
-                .map(|u| u.query_pairs().map(|(k, v)| (k.into_owned(), v.into_owned())).collect())
-                .unwrap_or_default();
-            let q: Vec<(&str, String)> = pairs.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
-            let page = self.get(p, &q).await?;
-            items.extend(page["items"].as_array().cloned().unwrap_or_default());
-            next = page["next"].as_str().map(String::from);
         }
         items.truncate(cap);
         Ok((items, total))
@@ -406,7 +502,7 @@ impl SpotifyWeb {
             name: "Liked Songs".into(),
             description: Some("Songs you've liked on Spotify".into()),
             image: None,
-            owner: self.session.lock().unwrap().user_name.clone(),
+            owner: self.session.lock().unwrap().user(),
             track_count: liked_total.map(|t| t as u32),
         }];
         out.extend(items.iter().filter_map(playlist_summary));
@@ -427,6 +523,30 @@ impl SpotifyWeb {
         Ok(PlaylistPage { playlist: summary, tracks, playable_context: true, source: Source::Spotify, notes })
     }
 
+    /// Which of these songs are in the user's Liked Songs (at most 40 at a time).
+    pub async fn liked_contains(&self, uris: &[String]) -> Result<Vec<bool>, String> {
+        let uris: Vec<&String> = uris.iter().filter(|u| u.starts_with("spotify:track:")).take(40).collect();
+        if uris.is_empty() {
+            return Ok(Vec::new());
+        }
+        let joined = uris.iter().map(|u| u.as_str()).collect::<Vec<_>>().join(",");
+        let v = self.get("/me/library/contains", &[("uris", joined)]).await?;
+        Ok(v.as_array().map(|a| a.iter().map(|b| b.as_bool().unwrap_or(false)).collect()).unwrap_or_default())
+    }
+
+    /// Adds the song to Liked Songs, or removes it.
+    pub async fn set_liked(&self, uri: &str, liked: bool) -> Result<(), String> {
+        if !uri.starts_with("spotify:track:") {
+            return Err("Only Spotify songs can be liked on Spotify.".into());
+        }
+        let method = if liked { reqwest::Method::PUT } else { reqwest::Method::DELETE };
+        match self.request(method, "/me/library", &[("uris", uri.to_string())]).await {
+            Ok(_) => Ok(()),
+            Err(e) if e == FORBIDDEN => Err(NEEDS_RECONNECT.into()),
+            Err(e) => Err(e),
+        }
+    }
+
     pub async fn liked_songs(&self) -> Result<PlaylistPage, String> {
         let (items, total) = self.paged("/me/tracks", &[("limit", "50".into())], None, MAX_PLAYLIST_TRACKS).await?;
         let tracks: Vec<TrackRow> = items.iter().filter_map(|i| track_row(&i["track"], None)).collect();
@@ -440,7 +560,7 @@ impl SpotifyWeb {
                 name: "Liked Songs".into(),
                 description: Some("Songs you've liked on Spotify".into()),
                 image: None,
-                owner: self.session.lock().unwrap().user_name.clone(),
+                owner: self.session.lock().unwrap().user(),
                 track_count: total.map(|t| t as u32),
             },
             tracks,
@@ -473,34 +593,40 @@ impl SpotifyWeb {
         let name = v["name"].as_str().unwrap_or("").to_string();
         let image = best_image(&v["images"]);
         let mut notes = vec![];
-        // Separately, so a run of recent singles can't crowd out the albums.
-        let mut groups = vec![];
-        for (group, label, cap) in [("album,compilation", "albums", MAX_ARTIST_ALBUMS), ("single", "singles", MAX_ARTIST_SINGLES)] {
-            let query = [("include_groups", group.to_string()), ("limit", ARTIST_ALBUMS_PAGE.into())];
-            match self.paged(&format!("/artists/{id}/albums"), &query, None, cap).await {
-                Ok((items, _)) => groups.push(items.iter().filter_map(album_summary).collect::<Vec<_>>()),
-                Err(e) => {
-                    notes.push(format!("{PARTIAL_PREFIX}couldn't load the {label}. {e}"));
-                    groups.push(vec![]);
-                }
-            }
-        }
-        let singles = groups.pop().unwrap_or_default();
-        let albums = groups.pop().unwrap_or_default();
         let uri = format!("spotify:artist:{id}");
-        let mut top_tracks = vec![];
-        if !name.is_empty() {
-            let q = format!("artist:\"{}\"", name.replace('"', ""));
-            match self.get("/search", &[("q", q), ("type", "track".into()), ("limit", "10".into())]).await {
-                Ok(found) => {
-                    top_tracks = found["tracks"]["items"]
-                        .as_array()
-                        .map(|a| a.iter().filter_map(|t| track_row(t, None)).filter(|t| t.artists.iter().any(|x| x.uri == uri)).collect())
-                        .unwrap_or_default();
-                }
-                Err(e) => notes.push(format!("{PARTIAL_PREFIX}couldn't load popular songs. {e}")),
+        // Albums and singles separately (so a run of recent singles can't crowd
+        // out the albums), and popular songs, all at once.
+        let group = |include: &'static str, cap: usize| {
+            let query = [("include_groups", include.to_string()), ("limit", ARTIST_ALBUMS_PAGE.into())];
+            async move { self.paged(&format!("/artists/{id}/albums"), &query, None, cap).await }
+        };
+        let search = async {
+            if name.is_empty() {
+                return Ok(Value::Null);
             }
-        }
+            let q = format!("artist:\"{}\"", name.replace('"', ""));
+            self.get("/search", &[("q", q), ("type", "track".into()), ("limit", "10".into())]).await
+        };
+        let (albums, singles, found) = tokio::join!(group("album,compilation", MAX_ARTIST_ALBUMS), group("single", MAX_ARTIST_SINGLES), search);
+        let mut list = |r: Result<(Vec<Value>, Option<u64>), String>, label: &str| match r {
+            Ok((items, _)) => items.iter().filter_map(album_summary).collect::<Vec<_>>(),
+            Err(e) => {
+                notes.push(format!("{PARTIAL_PREFIX}couldn't load the {label}. {e}"));
+                vec![]
+            }
+        };
+        let albums = list(albums, "albums");
+        let singles = list(singles, "singles");
+        let top_tracks = match found {
+            Ok(found) => found["tracks"]["items"]
+                .as_array()
+                .map(|a| a.iter().filter_map(|t| track_row(t, None)).filter(|t| t.artists.iter().any(|x| x.uri == uri)).collect())
+                .unwrap_or_default(),
+            Err(e) => {
+                notes.push(format!("{PARTIAL_PREFIX}couldn't load popular songs. {e}"));
+                vec![]
+            }
+        };
         Ok(ArtistPage {
             uri,
             name,
@@ -668,6 +794,7 @@ pub fn album_summary(v: &Value) -> Option<AlbumSummary> {
         image: best_image(&v["images"]),
         release_date: v["release_date"].as_str().map(String::from),
         artists: v["artists"].as_array().map(|a| a.iter().filter_map(entity).collect()).unwrap_or_default(),
+        total_tracks: v["total_tracks"].as_u64().map(|n| n as u32),
     })
 }
 

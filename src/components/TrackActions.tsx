@@ -1,48 +1,31 @@
-// Favorite / Dislike toggles and the "more" menu (queue, playlists, links)
-// used on track rows, the player bar and the Now Playing panel.
+// The heart (like / unlike, synced with Spotify's Liked Songs) and the "more"
+// menu (queue, playlists, links) used on track rows, the player bar and the
+// Now Playing panel.
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useLibrary, type SavedTrack } from "../library/LibraryProvider";
+import { useToggleLike } from "../library/spotifyLikes";
 import { usePlayer } from "../player/PlayerProvider";
 import { useNav } from "../nav/Navigation";
-import { ChevronLeftIcon, ChevronRightIcon, DislikeIcon, HeartIcon, MoreIcon, PlusIcon, QueueIcon, TrashIcon } from "./icons";
+import { ChevronLeftIcon, ChevronRightIcon, CloseIcon, HeartIcon, MoreIcon, PlusIcon, QueueIcon, TrashIcon } from "./icons";
 
 export function FavoriteButton({ track, size = 17, className = "" }: { track: SavedTrack | null; size?: number; className?: string }) {
   const lib = useLibrary();
+  const toggle = useToggleLike();
   const on = lib.prefOf(track?.uri) === "favorite";
   return (
     <button
       className={`icon-btn sq fav-btn ${on ? "on" : ""} ${className}`}
       disabled={!track}
       aria-pressed={on}
-      aria-label={on ? "Remove from Favorites" : "Add to Favorites"}
-      title={on ? "Remove from Favorites" : "Add to Favorites"}
+      aria-label={on ? "Unlike" : "Like"}
+      title={on ? "Unlike (removes it from your Favorites and Spotify Liked Songs)" : "Like (adds it to your Favorites and Spotify Liked Songs)"}
       onClick={(e) => {
         e.stopPropagation();
-        if (track) lib.toggleFavorite(track);
+        if (track) toggle(track);
       }}
     >
       <HeartIcon size={size} filled={on} />
-    </button>
-  );
-}
-
-export function DislikeButton({ track, size = 17, className = "" }: { track: SavedTrack | null; size?: number; className?: string }) {
-  const lib = useLibrary();
-  const on = lib.prefOf(track?.uri) === "dislike";
-  return (
-    <button
-      className={`icon-btn sq dislike-btn ${on ? "on" : ""} ${className}`}
-      disabled={!track}
-      aria-pressed={on}
-      aria-label={on ? "Remove dislike" : "Dislike"}
-      title={on ? "Remove dislike" : "Dislike: Smart Shuffle plays it last, and it's skipped if you choose that in Settings"}
-      onClick={(e) => {
-        e.stopPropagation();
-        if (track) lib.toggleDislike(track);
-      }}
-    >
-      <DislikeIcon size={size} filled={on} />
     </button>
   );
 }
@@ -64,6 +47,7 @@ export function TrackMenu({ tracks, onRemove, size = 18, className = "" }: { tra
   const btn = useRef<HTMLButtonElement>(null);
   const menu = useRef<HTMLDivElement>(null);
   const lib = useLibrary();
+  const toggleLike = useToggleLike();
   const { addToQueue, notify } = usePlayer();
   const { open: openUri } = useNav();
   const one = tracks.length === 1 ? tracks[0] : null;
@@ -148,12 +132,12 @@ export function TrackMenu({ tracks, onRemove, size = 18, className = "" }: { tra
                 {one && (
                   <>
                     <div className="menu-sep" />
-                    <MenuItem icon={<HeartIcon size={16} filled={pref === "favorite"} />} onClick={done(() => lib.toggleFavorite(one))}>
-                      {pref === "favorite" ? "Remove from Favorites" : "Add to Favorites"}
+                    <MenuItem icon={<HeartIcon size={16} filled={pref === "favorite"} />} onClick={done(() => toggleLike(one))}>
+                      {pref === "favorite" ? "Unlike" : "Like"}
                     </MenuItem>
-                    <MenuItem icon={<DislikeIcon size={16} filled={pref === "dislike"} />} onClick={done(() => lib.toggleDislike(one))}>
-                      {pref === "dislike" ? "Remove dislike" : "Dislike"}
-                    </MenuItem>
+                    {pref === "dislike" && (
+                      <MenuItem icon={<CloseIcon size={16} />} onClick={done(() => lib.setPref(one, null))}>Remove dislike</MenuItem>
+                    )}
                     {(one.album?.uri || one.artists[0]?.uri) && <div className="menu-sep" />}
                     {one.album?.uri && <MenuItem onClick={done(() => openUri(one.album!.uri))}>Go to album</MenuItem>}
                     {one.artists[0]?.uri && <MenuItem onClick={done(() => openUri(one.artists[0].uri, one.artists[0].name))}>Go to artist</MenuItem>}

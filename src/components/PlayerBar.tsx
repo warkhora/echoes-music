@@ -5,7 +5,7 @@ import { artistNames, Cover } from "./Cover";
 import { ArtistLinks, EntityLink } from "./Links";
 import { useNav } from "../nav/Navigation";
 import { NextIcon, PanelIcon, PauseIcon, PlayIcon, PrevIcon, RepeatIcon, ShuffleIcon, SmartShuffleIcon, VolumeIcon } from "./icons";
-import { DislikeButton, FavoriteButton } from "./TrackActions";
+import { FavoriteButton } from "./TrackActions";
 import { savedFromTrack } from "../library/LibraryProvider";
 import type { RepeatMode } from "../providers/playback/types";
 
@@ -98,7 +98,6 @@ export function PlayerBar({ panelOpen, onTogglePanel }: { panelOpen: boolean; on
         {t && (
           <div className="pb-like">
             <FavoriteButton track={savedFromTrack(t)} size={17} />
-            <DislikeButton track={savedFromTrack(t)} size={16} />
           </div>
         )}
         {mode === "mock" && <span className="chip sq" title="Demo tracks have no sound. Connect Spotify Soloist to hear real music.">Demo · no sound</span>}

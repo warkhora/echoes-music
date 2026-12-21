@@ -6,6 +6,8 @@ use serde::Serialize;
 use tauri::{AppHandle, State};
 use tauri_plugin_opener::OpenerExt;
 
+use crate::account;
+use crate::providers::metadata::MetadataService;
 use crate::providers::playback::{PlaybackCommand, PlaybackSnapshot};
 use crate::providers::soloist::config::{self, KeySource};
 use crate::providers::soloist::{process, ConnectionInfo, SoloistService};
@@ -40,7 +42,7 @@ pub fn soloist_get_setup(app: AppHandle) -> SoloistSetup {
     let c = config::load(&app);
     SoloistSetup {
         exe_candidates: config::find_exe_candidates(),
-        data_dir: config::data_dir(&c),
+        data_dir: config::data_dir(&app, &c),
         startup_volume: config::startup_volume(&c),
         min_startup_volume: config::MIN_STARTUP_VOLUME,
         exe_path: c.exe_path,
@@ -176,4 +178,70 @@ pub fn soloist_open(app: AppHandle, target: String) -> Result<(), String> {
         _ => return Err("Unknown link.".into()),
     };
     app.opener().open_url(url, None::<&str>).map_err(|e| e.to_string())
+}
+
+// ---------- Echoes accounts ----------
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountStatus {
+    uid: Option<String>,
+    /// A Spotify/Soloist connection saved before 0.2.0 (shared by everyone on
+    /// this PC) isn't anyone's yet: ask this account whether it's theirs.
+    legacy_offer: bool,
+}
+
+fn account_status(app: &AppHandle) -> AccountStatus {
+    AccountStatus { uid: account::active(), legacy_offer: account::legacy_offer(app) }
+}
+
+/// Starts this account's own Soloist, if it has finished setting one up.
+fn start_soloist_if_set_up(app: &AppHandle, soloist: &SoloistService) {
+    let c = config::load(app);
+    if c.onboarding_done && c.auto_start {
+        soloist.start();
+    }
+}
+
+/// The Echoes account in use (Firebase uid, or `local`). Everything from the
+/// previous account (Soloist session, Spotify tokens, history) is let go first.
+#[tauri::command]
+pub fn account_activate(app: AppHandle, soloist: State<'_, SoloistService>, meta: State<'_, MetadataService>, uid: String) -> Result<AccountStatus, String> {
+    if !account::valid_uid(&uid) {
+        return Err("That account id isn't valid.".into());
+    }
+    if account::active().as_deref() != Some(uid.as_str()) {
+        soloist.stop();
+        account::set_active(Some(uid));
+        meta.switch_account();
+        start_soloist_if_set_up(&app, &soloist);
+    }
+    Ok(account_status(&app))
+}
+
+/// Signed out: no account's connections are used until the next sign-in.
+#[tauri::command]
+pub fn account_deactivate(soloist: State<'_, SoloistService>, meta: State<'_, MetadataService>) {
+    if account::active().is_some() {
+        soloist.stop();
+        account::set_active(None);
+        meta.switch_account();
+    }
+}
+
+/// "Yes, that's mine": the active account takes over the shared connection.
+#[tauri::command]
+pub fn account_claim_legacy(app: AppHandle, soloist: State<'_, SoloistService>, meta: State<'_, MetadataService>) -> Result<AccountStatus, String> {
+    account::claim_legacy(&app)?;
+    soloist.stop();
+    meta.switch_account();
+    start_soloist_if_set_up(&app, &soloist);
+    Ok(account_status(&app))
+}
+
+/// "Not mine": don't ask this account again.
+#[tauri::command]
+pub fn account_decline_legacy(app: AppHandle) -> Result<AccountStatus, String> {
+    account::decline_legacy(&app)?;
+    Ok(account_status(&app))
 }

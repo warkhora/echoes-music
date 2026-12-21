@@ -1,5 +1,6 @@
-// Settings: connect the official Spotify Web API (optional, for playlists and
-// full album/artist pages) and choose whether bios come from Wikipedia.
+// Settings: your profile and account (log out any time), Appearance, lyrics,
+// playback and Soloist, the Spotify Web API connection (optional, for
+// playlists and full album/artist pages), artist info and covers.
 import { useEffect, useState } from "react";
 import { getVersion } from "@tauri-apps/api/app";
 import { invalidateMetadata, metadata } from "../providers/metadata";
@@ -8,6 +9,11 @@ import { inTauri, soloist } from "../providers/playback/soloist";
 import { usePlayer } from "../player/PlayerProvider";
 import { useAuth } from "../auth/AuthProvider";
 import { useLibrary } from "../library/LibraryProvider";
+import { describeConnection } from "../components/connection";
+import { useIdentity } from "../library/identity";
+import { setVisibility, useVisibility, type Visibility } from "../social/directory";
+import { useNav } from "../nav/Navigation";
+import { AppearanceSettings, LyricsStyleSetting } from "../settings/AppearanceSettings";
 
 const message = (e: unknown) => (typeof e === "string" ? e : "Something went wrong.");
 
@@ -173,48 +179,140 @@ function BioSetting() {
   const [s, setS] = useState<MetadataSettings | null>(null);
   useEffect(() => void metadata.settings().then(setS).catch(() => {}), []);
   if (!s) return null;
-  const toggle = async (wikipediaBios: boolean) => {
-    const next = { ...s, wikipediaBios };
+  const change = async (patch: Partial<MetadataSettings>) => {
+    const next = { ...s, ...patch };
     setS(next);
     await metadata.saveSettings(next).catch(() => {});
     invalidateMetadata();
   };
   return (
-    <label className="toggle-row sq">
-      <input type="checkbox" checked={s.wikipediaBios} onChange={(e) => toggle(e.currentTarget.checked)} />
-      <span>
-        <strong>Artist biographies from Wikipedia</strong>
-        <small className="muted">Looks up the artist's name on wikipedia.org (nothing else is sent). Results are cached for 30 days.</small>
-      </span>
-    </label>
+    <>
+      <label className="toggle-row sq">
+        <input type="checkbox" checked={s.wikipediaBios} onChange={(e) => change({ wikipediaBios: e.currentTarget.checked })} />
+        <span>
+          <strong>Artist biographies from Wikipedia</strong>
+          <small className="muted">Looks up the artist's name on wikipedia.org (nothing else is sent). Results are cached for 30 days.</small>
+        </span>
+      </label>
+      <label className="toggle-row sq">
+        <input type="checkbox" checked={s.animatedCovers} onChange={(e) => change({ animatedCovers: e.currentTarget.checked })} />
+        <span>
+          <strong>Animated album covers</strong>
+          <small className="muted">Plays Apple Music's motion artwork when an album has it (searches the iTunes catalog with the artist and album name). Results are cached on this PC.</small>
+        </span>
+      </label>
+    </>
   );
 }
 
+/** Is Soloist running on this PC and connected, and what that means. */
+function SoloistStatus({ onManage }: { onManage: () => void }) {
+  const { connection } = usePlayer();
+  const view = describeConnection(connection, inTauri);
+  const connected = connection?.phase === "connected";
+  const where = connection?.port ? `127.0.0.1:${connection.port}` : "127.0.0.1";
+  return (
+    <div className={`callout sq soloist-status tone-${view.tone}`}>
+      <div className="settings-row">
+        <span>
+          <strong className="status-line">
+            <span className="conn-dot" aria-hidden="true" />
+            {connected ? `Connected to Soloist on ${where}` : inTauri ? `Not running on ${where}` : "Not available in the browser"}
+          </strong>
+          <small>{view.label}{view.detail ? ` · ${view.detail}` : ""}</small>
+        </span>
+        <button className="btn btn-ghost btn-small sq" onClick={onManage}>Manage Soloist</button>
+      </div>
+      <p>
+        Spotify Soloist is a small Spotify player that runs on your own computer; Echoes controls it over a local connection (127.0.0.1, never the internet).
+        Everyone who uses Echoes needs Soloist on their own machine, with their own Soloist API key and their own Spotify account paired. These belong to
+        your Echoes account: another account on this PC never sees them.
+      </p>
+    </div>
+  );
+}
+
+/** Dislikes are gone from the app; this only shows while songs disliked
+ *  earlier remain (each one's "…" menu has "Remove dislike"). */
 function PlaybackSettings() {
   const { skipDisliked, setSkipDisliked } = usePlayer();
+  const { dislikedCount } = useLibrary();
+  if (!dislikedCount) return null;
   return (
     <label className="toggle-row sq">
       <input type="checkbox" checked={skipDisliked} onChange={(e) => setSkipDisliked(e.currentTarget.checked)} />
       <span>
-        <strong>Skip songs I've disliked</strong>
-        <small className="muted">When a disliked song comes up, Echoes skips to the next one. Smart Shuffle always plays disliked songs last.</small>
+        <strong>Skip the {dislikedCount} {dislikedCount === 1 ? "song" : "songs"} I disliked before</strong>
+        <small className="muted">The dislike button is gone. Songs you disliked earlier are skipped while this is on; remove a dislike from the song's "…" menu.</small>
       </span>
     </label>
   );
 }
 
+function VisibilitySetting() {
+  const { visibility, loaded } = useVisibility();
+  const [error, setError] = useState<string | null>(null);
+  const change = (v: Visibility) => {
+    setError(null);
+    setVisibility(v).catch(() => setError("Couldn't change who can see your profile. Check your connection and try again."));
+  };
+  return (
+    <div className="settings-row visibility-row">
+      <span>
+        <strong>Profile visibility</strong>
+        <small>
+          {visibility === "public"
+            ? "Public: other Echoes listeners can find you by name and see your favorite songs and Echoes playlists. Never your email."
+            : "Private: nobody else can find you or see your profile. Takes effect right away."}
+          {!loaded && " (Not confirmed with the server yet.)"}
+        </small>
+        {error && <small className="bad-text">{error}</small>}
+      </span>
+      <div className="segmented sq" role="radiogroup" aria-label="Profile visibility">
+        {(["public", "private"] as const).map((v) => (
+          <button key={v} role="radio" aria-checked={visibility === v} className={`sq ${visibility === v ? "on" : ""}`} onClick={() => change(v)}>
+            {v === "public" ? "Public" : "Private"}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 function AccountSettings() {
-  const { user } = useAuth();
+  const { user, signOut } = useAuth();
   const lib = useLibrary();
+  const me = useIdentity();
+  const { navigate } = useNav();
+  const [busy, setBusy] = useState(false);
+  const logOut = async () => {
+    setBusy(true);
+    try {
+      await signOut();
+    } finally {
+      setBusy(false);
+    }
+  };
   return (
     <div className="callout sq">
-      <strong>{user ? `Signed in as ${user.displayName || user.email}` : "Local profile"}</strong>
+      <div className="settings-row">
+        <span>
+          <strong>{user ? `Signed in as ${me.name || user.email}` : "Local profile"}</strong>
+          {user?.email && <small>{user.email}</small>}
+        </span>
+        <div className="row-gap">
+          <button className="btn btn-ghost btn-small sq" onClick={() => navigate({ name: "profile" })}>Edit profile</button>
+          {user && <button className="btn btn-ghost btn-small sq" onClick={() => void logOut()} disabled={busy}>{busy ? "Logging out…" : "Log out"}</button>}
+        </div>
+      </div>
       <p>
         {lib.sync === "synced" && "Favorites, dislikes and Echoes playlists are synced to your Echoes account."}
         {lib.sync === "syncing" && "Syncing your library…"}
         {lib.sync === "local" && "Favorites, dislikes and Echoes playlists are saved on this PC. Sign in from your profile to sync them."}
         {lib.sync === "error" && lib.syncError}
+        {user && " Your Spotify connection and Soloist pairing belong to this account; logging out disconnects them on this PC until you sign in again."}
       </p>
+      {user && <VisibilitySetting />}
     </div>
   );
 }
@@ -235,23 +333,31 @@ export function SettingsPage({ onOpenSoloist, onRunSetup }: { onOpenSoloist: () 
     <div className="view settings-view">
       <header className="view-head"><h1>Settings</h1></header>
       <section>
-        <h2 className="section-title">Account &amp; sync</h2>
+        <h2 className="section-title">Profile &amp; account</h2>
         <AccountSettings />
         <div className="row-gap"><button className="btn btn-ghost btn-small sq" onClick={onRunSetup}>Run setup again</button></div>
       </section>
       <section>
-        <h2 className="section-title">Playback</h2>
-        <p className="muted">Spotify Soloist plays the music. <button className="link-btn" onClick={onOpenSoloist}>Soloist settings</button></p>
+        <h2 className="section-title">Appearance</h2>
+        <AppearanceSettings />
+      </section>
+      <section>
+        <h2 className="section-title">Lyrics</h2>
+        <LyricsStyleSetting />
+      </section>
+      <section>
+        <h2 className="section-title">Playback &amp; Soloist</h2>
+        <SoloistStatus onManage={onOpenSoloist} />
         <PlaybackSettings />
       </section>
       {inTauri ? (
         <>
           <section>
-            <h2 className="section-title">Spotify library &amp; pages</h2>
+            <h2 className="section-title">Spotify account (library &amp; pages)</h2>
             <SpotifyConnect />
           </section>
           <section>
-            <h2 className="section-title">Artist info</h2>
+            <h2 className="section-title">Artist info &amp; covers</h2>
             <BioSetting />
           </section>
           <section>

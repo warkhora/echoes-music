@@ -212,7 +212,7 @@ impl SoloistService {
 
     async fn supervise(&self, generation: u64) {
         let config = config::load(&self.app);
-        let data_dir = config::data_dir(&config);
+        let data_dir = config::data_dir(&self.app, &config);
         let mut launched_at: Option<(SystemTime, Instant)> = None;
 
         loop {
@@ -265,7 +265,10 @@ impl SoloistService {
             .ok_or((Phase::NotConfigured, "Add your Soloist API key.".to_string()))?;
 
         let volume = config::startup_volume(config);
-        let mut child = process::launch(&exe, &config.device_name, &key, volume, config.data_dir.as_deref(), &self.logs)
+        let data_dir = config::data_dir(&self.app, config)
+            .ok_or((Phase::NotConfigured, "Sign in to Echoes Music first.".to_string()))?;
+        let _ = std::fs::create_dir_all(&data_dir);
+        let mut child = process::launch(&exe, &config.device_name, &key, volume, Some(&data_dir), &self.logs)
             .map_err(|e| (Phase::Error, e))?;
         let (kill_tx, kill_rx) = oneshot::channel();
         {

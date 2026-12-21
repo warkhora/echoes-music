@@ -2,6 +2,7 @@
 // from the Rust MetadataProvider (which has its own memory + disk cache).
 // Pages are also kept here briefly, so Back/Forward show them instantly.
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { inTauri } from "../playback/soloist";
 import { demo } from "./demo";
@@ -13,6 +14,12 @@ const FRESH_MS = 2 * 60_000;
 const NOT_IN_APP = "Open Echoes Music (the desktop app) to load Spotify pages.";
 function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
   return inTauri ? invoke<T>(cmd, args) : Promise.reject(NOT_IN_APP);
+}
+
+/** Tells the heart button to ask again whether Spotify is connected. */
+let forgetConnection = () => {};
+export function onSpotifyConnectionChange(f: () => void) {
+  forgetConnection = f;
 }
 
 export const metadata = {
@@ -37,12 +44,19 @@ export const metadata = {
   /** Only real Spotify artists can be on Kworb's chart. */
   monthlyListeners: (uri: string): Promise<MonthlyListeners | null> =>
     uri.startsWith("spotify:artist:") ? call("metadata_monthly_listeners", { uri }) : Promise.resolve(null),
+  /** An animated album cover (HLS .m3u8) from Apple Music, or null. */
+  motionCover: (artist: string, album: string): Promise<string | null> =>
+    inTauri && artist && album ? invoke<string | null>("metadata_motion_cover", { artist, album }) : Promise.resolve(null),
   webStatus: () => call<WebStatus>("spotify_web_status"),
+  /** Which songs are in Spotify Liked Songs ([] when Spotify isn't connected). */
+  likedContains: (uris: string[]): Promise<boolean[]> => (inTauri ? invoke<boolean[]>("spotify_web_liked_contains", { uris }) : Promise.resolve([])),
+  /** Likes or unlikes a song on Spotify. */
+  setLiked: (uri: string, liked: boolean): Promise<void> => invoke<void>("spotify_web_set_liked", { uri, liked }),
   webRefreshStatus: () => call<WebStatus>("spotify_web_refresh_status"),
   webSetClientId: (clientId: string) => call<WebStatus>("spotify_web_set_client_id", { clientId }),
   webUseBuiltIn: () => call<WebStatus>("spotify_web_use_builtin"),
-  webSignIn: () => call<WebStatus>("spotify_web_sign_in"),
-  webSignOut: () => call<WebStatus>("spotify_web_sign_out"),
+  webSignIn: () => call<WebStatus>("spotify_web_sign_in").finally(forgetConnection),
+  webSignOut: () => call<WebStatus>("spotify_web_sign_out").finally(forgetConnection),
 };
 
 // ---------- Small page cache + hook ----------
@@ -50,11 +64,28 @@ export const metadata = {
 const pageCache = new Map<string, { at: number; value: unknown }>();
 const listeners = new Set<() => void>();
 
-/** Forget cached pages (after connecting or disconnecting Spotify). */
+/** Forget cached pages (after connecting or disconnecting Spotify, or switching accounts). */
 export function invalidateMetadata() {
   pageCache.clear();
+  forgetConnection();
   listeners.forEach((l) => l());
 }
+
+/** Pages about `scope` (a URI, or "playlists") are out of date: keep showing
+ *  them, and load them again in the background. */
+function markStale(scope: string) {
+  let any = false;
+  for (const [key, entry] of pageCache) {
+    if (scope === "playlists" ? key.startsWith("playlists") : key.includes(scope)) {
+      entry.at = 0;
+      any = true;
+    }
+  }
+  if (any) listeners.forEach((l) => l());
+}
+
+// Rust refreshes cached Spotify pages in the background and says when one changed.
+if (inTauri) void listen<{ scope: string }>("metadata://updated", (e) => markStale(e.payload.scope));
 
 export interface Resource<T> {
   data: T | null;

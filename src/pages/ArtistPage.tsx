@@ -30,13 +30,24 @@ export const listenersTitle = (ml: MonthlyListeners | null | undefined) =>
   ml ? `#${ml.rank.toLocaleString()} on Spotify by monthly listeners · source: kworb.net, updated daily` : undefined;
 
 const TOP = 10;
-type ReleaseFilter = "all" | "album" | "single";
+type ReleaseFilter = "all" | "album" | "ep" | "single";
 
-const typeLabel = (a: AlbumSummary) => (a.albumType === "single" ? "Single" : a.albumType === "compilation" ? "Compilation" : "Album");
+const typeLabel = (a: AlbumSummary) =>
+  a.albumType === "single" ? "Single" : a.albumType === "ep" ? "EP" : a.albumType === "compilation" ? "Compilation" : "Album";
 
 /** Newest first; releases without a date last. */
-function byDate(list: AlbumSummary[]) {
+export function byDate(list: AlbumSummary[]) {
   return [...list].sort((a, b) => (b.releaseDate ?? "").localeCompare(a.releaseDate ?? ""));
+}
+
+/** An artist's releases by kind. Songs that are already on an album or EP were
+ *  dropped from the singles on the Rust side; EPs are told apart there too. */
+export function releaseGroups(a: ArtistData) {
+  return {
+    albums: byDate(a.albums),
+    eps: byDate(a.singles.filter((x) => x.albumType === "ep")),
+    singles: byDate(a.singles.filter((x) => x.albumType !== "ep")),
+  };
 }
 
 function LatestRelease({ a }: { a: AlbumSummary }) {
@@ -81,9 +92,10 @@ export function ArtistPage({ uri, title }: { uri: string; title?: string }) {
   const top = data.topTracks.slice(0, TOP);
   const play = (i: number) => playList(top, i, null);
   const banner = data.banner ?? data.image;
+  const groups = releaseGroups(data);
   const releases = byDate([...data.albums, ...data.singles]);
   const latest = releases[0] ?? null;
-  const shown = filter === "all" ? releases : byDate(filter === "album" ? data.albums : data.singles);
+  const shown = filter === "all" ? releases : filter === "album" ? groups.albums : filter === "ep" ? groups.eps : groups.singles;
 
   return (
     <div className="view artist-view">
@@ -92,7 +104,7 @@ export function ArtistPage({ uri, title }: { uri: string; title?: string }) {
         <div className="artist-banner-text">
           <span className="page-kind">Artist</span>
           <h1 title={data.name} className={data.name.length > 22 ? "long" : ""}>{data.name}</h1>
-          {listeners && <p className="hero-meta" title={listenersTitle(monthly)}>{listeners}</p>}
+          {listeners && <p className="hero-meta listeners" title={listenersTitle(monthly)}>{listeners}</p>}
         </div>
       </header>
 
@@ -121,11 +133,11 @@ export function ArtistPage({ uri, title }: { uri: string; title?: string }) {
       {releases.length > 0 && (
         <section>
           <div className="section-head">
-            <h2 className="section-title">Albums &amp; Singles</h2>
+            <h2 className="section-title">Albums, EPs &amp; Singles</h2>
             <div className="filter-chips" role="tablist" aria-label="Show">
-              {([["all", "All"], ["album", "Albums"], ["single", "Singles & EPs"]] as const).map(([id, label]) => (
+              {([["all", "All"], ["album", "Albums"], ["ep", "EPs"], ["single", "Singles"]] as const).map(([id, label]) => (
                 <button key={id} role="tab" aria-selected={filter === id} className={`chip-btn sq ${filter === id ? "on" : ""}`} onClick={() => setFilter(id)}
-                  disabled={id === "album" ? !data.albums.length : id === "single" ? !data.singles.length : false}>
+                  disabled={id === "album" ? !groups.albums.length : id === "ep" ? !groups.eps.length : id === "single" ? !groups.singles.length : false}>
                   {label}
                 </button>
               ))}

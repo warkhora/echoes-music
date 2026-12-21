@@ -79,25 +79,27 @@ impl Cache {
         self.mem.lock().unwrap().insert(key.to_string(), entry);
     }
 
-    pub fn remove(&self, key: &str) {
-        self.mem.lock().unwrap().remove(key);
-        if let Some(path) = self.path(key) {
-            let _ = std::fs::remove_file(path);
-        }
-    }
-
-    /// Drops everything (e.g. after signing out of Spotify).
-    pub fn clear(&self) {
-        self.mem.lock().unwrap().clear();
+    /// Drops every entry whose key starts with `prefix` (e.g. one account's
+    /// Spotify pages after it signs out of Spotify).
+    pub fn clear_prefix(&self, prefix: &str) {
+        self.mem.lock().unwrap().retain(|k, _| !k.starts_with(prefix));
+        let file_prefix = file_name(prefix);
+        let file_prefix = file_prefix.trim_end_matches(".json");
         if let Some(dir) = &self.dir {
             if let Ok(entries) = std::fs::read_dir(dir) {
                 for e in entries.flatten() {
-                    if e.path().extension().is_some_and(|x| x == "json") {
+                    let name = e.file_name().to_string_lossy().into_owned();
+                    if name.starts_with(file_prefix) && name.ends_with(".json") {
                         let _ = std::fs::remove_file(e.path());
                     }
                 }
             }
         }
+    }
+
+    /// Forgets the memory copy (the disk copy stays).
+    pub fn forget_memory(&self) {
+        self.mem.lock().unwrap().clear();
     }
 }
 
@@ -116,6 +118,12 @@ mod tests {
         assert!(matches!(again.get::<Vec<i32>>("album:abc", Duration::from_secs(60)), Hit::Fresh(_)));
         assert!(matches!(again.get::<Vec<i32>>("album:missing", Duration::from_secs(60)), Hit::Miss));
         assert_eq!(file_name("artist:../../x"), "artist_______x.json");
+        cache.put("u:alice:web:liked", &1);
+        cache.put("u:bob:web:liked", &2);
+        cache.clear_prefix("u:alice:");
+        cache.forget_memory();
+        assert!(matches!(cache.get::<i32>("u:alice:web:liked", Duration::from_secs(60)), Hit::Miss));
+        assert!(matches!(cache.get::<i32>("u:bob:web:liked", Duration::from_secs(60)), Hit::Fresh(2)));
         let _ = std::fs::remove_dir_all(dir);
     }
 }

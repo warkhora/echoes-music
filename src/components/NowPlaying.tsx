@@ -7,8 +7,9 @@ import { savedFromTrack } from "../library/LibraryProvider";
 import { artistNames, Cover } from "./Cover";
 import { ArtistLinks, EntityLink } from "./Links";
 import { LyricsView } from "./Lyrics";
-import { DislikeButton, FavoriteButton, TrackMenu } from "./TrackActions";
-import { ChevronRightIcon, CloseIcon } from "./icons";
+import { FavoriteButton, TrackMenu } from "./TrackActions";
+import { ChevronRightIcon, CloseIcon, ExpandIcon } from "./icons";
+import { MotionCover } from "./MotionCover";
 import type { NamedRef, QueueItem } from "../providers/playback/types";
 
 const BIO_COLLAPSED_CHARS = 320;
@@ -37,7 +38,7 @@ function ArtistCard({ artist }: { artist: NamedRef }) {
           {data?.image && <img className="np-artist-avatar" src={data.image} alt="" />}
           <div>
             <EntityLink uri={artist.uri} title={artist.name} className="np-artist-name">{artist.name}</EntityLink>
-            {listeners ? <small className="muted" title={listenersTitle(monthly)}>{listeners}</small> : loading && <small className="muted">Loading…</small>}
+            {listeners ? <small className="np-listeners" title={listenersTitle(monthly)}>{listeners}</small> : loading && <small className="muted">Loading…</small>}
           </div>
         </div>
         {data?.bio ? (
@@ -105,7 +106,7 @@ function QueueTab() {
   );
 }
 
-export function NowPlaying({ open, onClose }: { open: boolean; onClose: () => void }) {
+export function NowPlaying({ open, onClose, onExtend }: { open: boolean; onClose: () => void; onExtend: () => void }) {
   const { snapshot, mode, skipTo } = usePlayer();
   const nav = useNav();
   const [tab, setTab] = useState<Tab>(() => {
@@ -126,9 +127,14 @@ export function NowPlaying({ open, onClose }: { open: boolean; onClose: () => vo
           <span className="np-context" title={ctx?.name}>
             {ctx?.name ? <>Playing from <EntityLink uri={ctx.uri} title={ctx.name}>{ctx.name}</EntityLink></> : "Now Playing"}
           </span>
-          <button className="icon-btn sq" onClick={onClose} aria-label="Hide Now Playing" title="Hide">
-            <CloseIcon size={17} />
-          </button>
+          <span className="np-head-actions">
+            <button className="icon-btn sq" onClick={onExtend} aria-label="Open extended view" title="Extended view">
+              <ExpandIcon size={17} />
+            </button>
+            <button className="icon-btn sq" onClick={onClose} aria-label="Hide Now Playing" title="Hide">
+              <CloseIcon size={17} />
+            </button>
+          </span>
         </header>
 
         <div className="np-tabs sq" role="tablist" aria-label="Now Playing">
@@ -140,7 +146,7 @@ export function NowPlaying({ open, onClose }: { open: boolean; onClose: () => vo
         {tab === "track" && (
           <>
             <button className="np-cover-btn" onClick={() => nav.open(t?.album?.uri)} disabled={!t?.album} title={t?.album ? `Open ${t.album.name}` : undefined}>
-              <Cover track={t} size="xl" />
+              <MotionCover track={t} />
             </button>
 
             <div className="np-titles">
@@ -149,7 +155,6 @@ export function NowPlaying({ open, onClose }: { open: boolean; onClose: () => vo
                 {saved && (
                   <div className="np-actions">
                     <FavoriteButton track={saved} size={19} />
-                    <DislikeButton track={saved} size={18} />
                     <TrackMenu tracks={[saved]} />
                   </div>
                 )}

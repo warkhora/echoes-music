@@ -16,6 +16,13 @@ service cloud.firestore {
       return request.auth != null && request.auth.uid == uid;
     }
 
+    // A signed-in account whose profile is Public has a directory entry; it
+    // goes away the moment the profile is made Private, which closes
+    // everything below to other accounts at once.
+    function isListed(uid) {
+      return request.auth != null && exists(/databases/$(database)/documents/directory/$(uid));
+    }
+
     function hasExactly(d, keys) {
       return d.keys().hasAll(keys) && d.keys().hasOnly(keys);
     }
@@ -143,6 +150,8 @@ service cloud.firestore {
       // Favorite / dislike per song (doc id = "spotify:track:<id>")
       match /trackPrefs/{key} {
         allow read, delete: if isOwner(uid);
+        // Other accounts see a Public profile's favorite songs (query where pref == 'favorite').
+        allow read: if isListed(uid) && resource.data.pref == 'favorite';
         allow create, update: if isOwner(uid)
           && key.matches('^spotify:track:[A-Za-z0-9]{1,64}$')
           && hasExactly(request.resource.data, ['pref', 'track', 'updatedAt'])
@@ -155,6 +164,8 @@ service cloud.firestore {
       // Playlists made in Echoes (songs and a small cover image inline)
       match /echoesPlaylists/{playlistId} {
         allow read, delete: if isOwner(uid);
+        // Other accounts see a Public profile's playlists (query where deleted == false).
+        allow read: if isListed(uid) && resource.data.deleted == false;
         allow create, update: if isOwner(uid)
           && playlistId.matches('^[A-Za-z0-9]{8,64}$')
           && hasExactly(request.resource.data, ['name', 'description', 'cover', 'tracks', 'createdAt', 'updatedAt', 'deleted'])
@@ -166,6 +177,48 @@ service cloud.firestore {
           && request.resource.data.deleted is bool
           && isClientTime(request.resource.data.createdAt)
           && isClientTime(request.resource.data.updatedAt);
+      }
+
+      // ---------- Look and feel (Appearance, lyrics style) ----------
+      // One small doc: users/{uid}/settings/ui. Heavy data (pages, lyrics,
+      // covers) stays in the app's cache on each PC, never here.
+      function isHexColor(c) {
+        return c is string && c.matches('^#[0-9a-fA-F]{6}$');
+      }
+
+      function isUiSettings(d) {
+        return hasExactly(d, ['appearance', 'lyricsStyle', 'updatedAt'])
+          && d.lyricsStyle in ['line', 'words']
+          && isClientTime(d.updatedAt)
+          && d.appearance is map
+          && hasExactly(d.appearance, ['preset', 'colors', 'angle', 'blur', 'adaptive'])
+          && d.appearance.preset in ['dark', 'light', 'custom']
+          && d.appearance.colors is list
+          && d.appearance.colors.size() >= 1
+          && d.appearance.colors.size() <= 4
+          && isHexColor(d.appearance.colors[0])
+          && (d.appearance.colors.size() < 2 || isHexColor(d.appearance.colors[1]))
+          && (d.appearance.colors.size() < 3 || isHexColor(d.appearance.colors[2]))
+          && (d.appearance.colors.size() < 4 || isHexColor(d.appearance.colors[3]))
+          && d.appearance.angle is int
+          && d.appearance.angle >= 0
+          && d.appearance.angle < 360
+          && d.appearance.blur is bool
+          && d.appearance.adaptive is bool;
+      }
+
+      // Profile visibility: users/{uid}/settings/privacy (Public when missing).
+      function isPrivacy(d) {
+        return hasExactly(d, ['visibility', 'updatedAt'])
+          && d.visibility in ['public', 'private']
+          && isClientTime(d.updatedAt);
+      }
+
+      match /settings/{name} {
+        allow read, delete: if isOwner(uid);
+        allow create, update: if isOwner(uid)
+          && ((name == 'ui' && isUiSettings(request.resource.data))
+              || (name == 'privacy' && isPrivacy(request.resource.data)));
       }
 
       // ---------- Listening history (append-only) ----------
@@ -180,6 +233,27 @@ service cloud.firestore {
           && request.resource.data.playedAt == request.time;
         allow update: if false;
       }
+    }
+
+    // ---------- People directory (search) ----------
+    // directory/{uid}: name and picture of an account whose profile is Public.
+    // Signed-in accounts can look people up by name; never an email.
+    match /directory/{uid} {
+      allow get: if request.auth != null;
+      allow list: if request.auth != null && request.query.limit <= 50;
+      allow delete: if isOwner(uid);
+      allow create, update: if isOwner(uid)
+        && hasExactly(request.resource.data, ['displayName', 'nameLower', 'photoURL', 'favoritesCount', 'playlistsCount', 'updatedAt'])
+        && str(request.resource.data.displayName, 1, 100)
+        && request.resource.data.nameLower == request.resource.data.displayName.lower()
+        && (request.resource.data.photoURL == null
+            || (str(request.resource.data.photoURL, 1, 200000)
+                && request.resource.data.photoURL.matches('^(https://|data:image/(jpeg|png|webp);base64,).*')))
+        && request.resource.data.favoritesCount is int
+        && request.resource.data.favoritesCount >= 0 && request.resource.data.favoritesCount <= 1000000
+        && request.resource.data.playlistsCount is int
+        && request.resource.data.playlistsCount >= 0 && request.resource.data.playlistsCount <= 100000
+        && request.resource.data.updatedAt == request.time;
     }
   }
 }

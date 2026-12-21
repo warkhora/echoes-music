@@ -8,19 +8,19 @@ const CHAPTERS = [
   {
     kicker: "Synced lyrics",
     title: "Lyrics that keep time.",
-    body: "Open the Lyrics tab and every line lights up as it's sung, scrolling itself to stay in view. Click a line to jump there. Lyrics come from LRCLIB, an open lyrics library, and are cached on your computer.",
+    body: "Open the Lyrics tab and every word fills as it's sung, while the lines around it soften and blur, scrolling itself to stay in view. Click a line to jump there. Lyrics come from LRCLIB, an open lyrics library, and are cached on your computer.",
     icon: MicIcon,
   },
   {
     kicker: "Smart Shuffle",
     title: "Shuffle that knows you.",
-    body: "Smart Shuffle plays your favorites more often, keeps songs you just heard from coming straight back, and saves anything you've disliked for last. Plain shuffle and repeat one or all are a click away.",
+    body: "Smart Shuffle plays your favorites more often and keeps songs you just heard from coming straight back. Plain shuffle and repeat one or all are a click away.",
     icon: ShuffleSmartIcon,
   },
   {
     kicker: "Your library",
-    title: "Favorites that follow you.",
-    body: "Heart songs, dislike the ones you're tired of, and build playlists with your own cover, title and description. Sign in to sync them between your computers, or keep everything local. Your choice.",
+    title: "Likes that follow you.",
+    body: "Heart a song and it lands in your Spotify Liked Songs too. Build playlists with your own cover, title and description, sync them between your computers, and let friends find your profile, or keep it private. Your choice.",
     icon: HeartIcon,
   },
   {
@@ -53,7 +53,7 @@ const QUEUE = [
   { t: "Night Drive", w: 0.74, tag: "" },
   { t: "Paper Satellites", w: 0.66, tag: "Favorite", fav: true },
   { t: "Morning Static", w: 0.38, tag: "Played recently" },
-  { t: "Old Habit", w: 0.06, tag: "Disliked · plays last" },
+  { t: "Old Habit", w: 0.06, tag: "Just played · waits its turn" },
 ];
 
 function ShuffleVisual() {

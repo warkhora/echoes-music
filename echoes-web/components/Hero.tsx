@@ -59,8 +59,8 @@ export function Hero() {
           <span className="text-gradient">with room to breathe.</span>
         </h1>
         <p className="mx-auto mt-6 max-w-2xl text-[17px] leading-relaxed text-white/60 md:text-[19px]">
-          Echoes Music is a calm, fast desktop player for your Spotify music. Time-synced lyrics, Smart Shuffle, and favorites and playlists that follow you
-          from computer to computer.
+          Echoes Music is a calm, fast desktop player for your Spotify music. Word-by-word lyrics, animated album covers, Smart Shuffle, and likes and
+          playlists that follow you from computer to computer. For Windows, macOS and Linux.
         </p>
         <div className="mt-9 flex flex-col items-center justify-center gap-3 sm:flex-row">
           <DownloadButton />

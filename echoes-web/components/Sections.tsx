@@ -1,14 +1,17 @@
 import { Reveal } from "./motion";
-import { HeartIcon, ListIcon, LockIcon, MicIcon, PauseIcon, ShuffleSmartIcon, SyncIcon } from "./icons";
+import { ExpandIcon, HeartIcon, LockIcon, MicIcon, PaletteIcon, PauseIcon, PeopleIcon, ShuffleSmartIcon, SparkleCoverIcon, SyncIcon } from "./icons";
 import { Logo } from "./Logo";
 import { REPO_URL } from "@/lib/site";
 
 const FEATURES = [
   { icon: PauseIcon, title: "Space to pause, softly", body: "Every play and pause fades over 0.4 seconds, so music never stops with a jolt." },
-  { icon: MicIcon, title: "Synced lyrics", body: "Follow along line by line, or jump to any line with a click." },
-  { icon: ShuffleSmartIcon, title: "Smart Shuffle", body: "Favorites more often, fresh picks first, disliked songs last." },
-  { icon: HeartIcon, title: "Favorites & dislikes", body: "One click on any song, in the list, the player bar or the side panel." },
-  { icon: ListIcon, title: "Playlists your way", body: "Your own covers, titles and descriptions. Add and remove songs anywhere." },
+  { icon: MicIcon, title: "Word-by-word lyrics", body: "Each word fills as it's sung, with a soft blur on the lines around it. Click any line to jump there." },
+  { icon: HeartIcon, title: "Likes that reach Spotify", body: "Heart a song and it's in your Spotify Liked Songs too. Unlike it and it's gone from both." },
+  { icon: SparkleCoverIcon, title: "Animated album covers", body: "Albums with motion artwork come alive in the Now Playing panel. Others keep their cover." },
+  { icon: ExpandIcon, title: "Extended View", body: "Open Now Playing across the window: cover, live lyrics, the artist and their albums, EPs and singles." },
+  { icon: PaletteIcon, title: "Your colors", body: "Soft Dark, soft Light or your own gradient. Adaptive color picks up each song's cover." },
+  { icon: ShuffleSmartIcon, title: "Smart Shuffle", body: "Favorites more often, and songs you just heard don't come straight back." },
+  { icon: PeopleIcon, title: "Find your friends", body: "Look up other listeners and play their favorites and playlists. Your profile can be public or private." },
   { icon: SyncIcon, title: "Sync or stay local", body: "Use an Echoes account to sync between computers, or a local profile." },
 ];
 
@@ -44,7 +47,8 @@ export function Privacy() {
   const points = [
     ["Your keys stay on your computer", "Your Soloist key and Spotify sign-in are kept in your system's secure credential store, never in the app's files or our servers."],
     ["Secure Spotify sign-in", "Connecting your library uses Spotify's official browser sign-in (PKCE). Echoes never sees your password."],
-    ["Only what sync needs", "With an Echoes account, only your favorites, dislikes and Echoes playlists are synced, readable by you alone."],
+    ["One account, one connection", "Each Echoes account keeps its own Spotify sign-in and Soloist pairing. Someone else signing in on the same computer never gets yours."],
+    ["Public or private, your call", "Profiles are public by default: signed-in listeners can find you by name and see your favorites and Echoes playlists, never your email. Switch to Private in Settings and it's closed at once."],
   ];
   return (
     <section id="privacy" className="relative mx-auto max-w-6xl scroll-mt-20 px-5 pb-28 md:pb-36">
@@ -56,7 +60,7 @@ export function Privacy() {
           </p>
           <h2 className="mt-4 max-w-2xl text-[34px] font-semibold leading-[1.12] tracking-[-0.03em] md:text-[46px]">Built to keep your things yours.</h2>
         </Reveal>
-        <div className="mt-10 grid gap-8 md:grid-cols-3">
+        <div className="mt-10 grid gap-8 md:grid-cols-2">
           {points.map(([t, b], i) => (
             <Reveal key={t} delay={i * 90}>
               <h3 className="text-[17px] font-semibold">{t}</h3>

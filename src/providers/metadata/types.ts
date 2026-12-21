@@ -41,6 +41,8 @@ export interface AlbumSummary {
   image: string | null;
   releaseDate: string | null;
   artists: EntityRef[];
+  /** How many songs (EPs have 4 or more). */
+  totalTracks?: number | null;
 }
 
 export interface PlaylistPage {
@@ -117,6 +119,8 @@ export interface MonthlyListeners {
 
 export interface MetadataSettings {
   wikipediaBios: boolean;
+  /** Look up animated covers on Apple Music. */
+  animatedCovers: boolean;
 }
 
 export interface LyricLine {

@@ -188,7 +188,7 @@ export function AlbumCard({ a, sub }: { a: AlbumSummary; sub?: ReactNode }) {
     <button className="card sq" onClick={() => navigate({ name: "album", uri: a.uri })} title={a.name}>
       <div className="card-art"><Art src={a.image} size="card" label={a.name} /></div>
       <strong>{a.name}</strong>
-      <small>{sub ?? ([year(a.releaseDate), a.albumType ? a.albumType[0].toUpperCase() + a.albumType.slice(1) : null].filter(Boolean).join(" · ") || "Album")}</small>
+      <small>{sub ?? ([year(a.releaseDate), a.albumType === "ep" ? "EP" : a.albumType ? a.albumType[0].toUpperCase() + a.albumType.slice(1) : null].filter(Boolean).join(" · ") || "Album")}</small>
     </button>
   );
 }

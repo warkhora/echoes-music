@@ -7,7 +7,7 @@ import {
   initializeTestEnvironment,
 } from "@firebase/rules-unit-testing";
 import {
-  addDoc, collection, doc, getDoc, serverTimestamp, setDoc, updateDoc, deleteDoc, Timestamp,
+  addDoc, collection, doc, getDoc, getDocs, limit, query, serverTimestamp, setDoc, updateDoc, deleteDoc, where, Timestamp,
 } from "firebase/firestore";
 
 let env;
@@ -140,4 +140,81 @@ test("echoes playlists: owner only, validated, cover must be a jpeg data url", a
   await assertFails(setDoc(ref, { ...pl(), owner: "bob" }));
   await assertFails(setDoc(ref, { ...pl(), tracks: Array.from({ length: 1001 }, () => saved) }));
   await assertFails(setDoc(doc(db, "users", ALICE, "echoesPlaylists", "short"), pl()));
+});
+
+test("ui settings: owner only, one small validated doc", async () => {
+  const db = as(ALICE);
+  const ui = (change = {}, appearance = {}) => ({
+    appearance: { preset: "custom", colors: ["#3a2a7a", "#0f3b4a"], angle: 135, blur: true, adaptive: false, ...appearance },
+    lyricsStyle: "line",
+    updatedAt: Date.now(),
+    ...change,
+  });
+  await assertSucceeds(setDoc(doc(db, "users", ALICE, "settings", "ui"), ui()));
+  await assertSucceeds(setDoc(doc(db, "users", ALICE, "settings", "ui"), ui({ lyricsStyle: "words" }, { colors: ["#ffffff", "#000000", "#123456", "#abcdef"] })));
+  await assertSucceeds(getDoc(doc(db, "users", ALICE, "settings", "ui")));
+  await assertFails(getDoc(doc(as(BOB), "users", ALICE, "settings", "ui")));
+  await assertFails(setDoc(doc(as(BOB), "users", ALICE, "settings", "ui"), ui()));
+  await assertFails(setDoc(doc(db, "users", ALICE, "settings", "other"), ui()));
+  await assertFails(setDoc(doc(db, "users", ALICE, "settings", "ui"), ui({ extra: 1 })));
+  await assertFails(setDoc(doc(db, "users", ALICE, "settings", "ui"), ui({ lyricsStyle: "karaoke" })));
+  await assertFails(setDoc(doc(db, "users", ALICE, "settings", "ui"), ui({}, { colors: [] })));
+  await assertFails(setDoc(doc(db, "users", ALICE, "settings", "ui"), ui({}, { colors: ["#1", "#2", "#3", "#4", "#5"] })));
+  await assertFails(setDoc(doc(db, "users", ALICE, "settings", "ui"), ui({}, { colors: ["#ffffff", "red"] })));
+  await assertFails(setDoc(doc(db, "users", ALICE, "settings", "ui"), ui({}, { angle: 360 })));
+  await assertFails(setDoc(doc(db, "users", ALICE, "settings", "ui"), ui({}, { preset: "neon" })));
+  await assertFails(setDoc(doc(db, "users", ALICE, "settings", "ui"), ui({}, { wallpaper: "x" })));
+});
+
+const listing = (name = "Alice") => ({
+  displayName: name, nameLower: name.toLowerCase(), photoURL: null, favoritesCount: 1, playlistsCount: 1, updatedAt: serverTimestamp(),
+});
+
+test("people directory: signed-in search, owner-only writes, no email", async () => {
+  await assertSucceeds(setDoc(doc(as(ALICE), "directory", ALICE), listing()));
+  await assertSucceeds(getDocs(query(collection(as(BOB), "directory"), where("nameLower", ">=", "al"), limit(20))));
+  await assertFails(getDocs(query(collection(as(BOB), "directory"), limit(500))));
+  await assertFails(getDocs(query(collection(env.unauthenticatedContext().firestore(), "directory"), limit(20))));
+  await assertFails(setDoc(doc(as(BOB), "directory", ALICE), listing()));
+  await assertFails(setDoc(doc(as(ALICE), "directory", ALICE), { ...listing(), email: "alice@example.com" }));
+  await assertFails(setDoc(doc(as(ALICE), "directory", ALICE), { ...listing(), nameLower: "someone else" }));
+  await assertFails(setDoc(doc(as(ALICE), "directory", ALICE), { ...listing(), photoURL: "javascript:alert(1)" }));
+  await assertFails(deleteDoc(doc(as(BOB), "directory", ALICE)));
+  await assertSucceeds(deleteDoc(doc(as(ALICE), "directory", ALICE)));
+});
+
+test("public profile: others see favorites and playlists only while listed", async () => {
+  const alice = as(ALICE);
+  const bob = as(BOB);
+  await setDoc(doc(alice, "users", ALICE, "trackPrefs", saved.uri), pref());
+  await setDoc(doc(alice, "users", ALICE, "echoesPlaylists", "a1b2c3d4e5f6"), pl());
+  const favs = (db) => getDocs(query(collection(db, "users", ALICE, "trackPrefs"), where("pref", "==", "favorite"), limit(100)));
+  const lists = (db) => getDocs(query(collection(db, "users", ALICE, "echoesPlaylists"), where("deleted", "==", false), limit(50)));
+
+  // Not listed (Private, or never published): closed.
+  await assertFails(favs(bob));
+  await assertFails(lists(bob));
+
+  await setDoc(doc(alice, "directory", ALICE), listing());
+  await assertSucceeds(favs(bob));
+  await assertSucceeds(lists(bob));
+  // Only favorites and live playlists, and never writes.
+  await assertFails(getDocs(query(collection(bob, "users", ALICE, "trackPrefs"), limit(100))));
+  await assertFails(getDocs(query(collection(bob, "users", ALICE, "echoesPlaylists"), limit(50))));
+  await assertFails(setDoc(doc(bob, "users", ALICE, "trackPrefs", saved.uri), pref()));
+  await assertFails(getDoc(doc(bob, "users", ALICE)));
+
+  // Made Private: closed again at once.
+  await deleteDoc(doc(alice, "directory", ALICE));
+  await assertFails(favs(bob));
+  await assertFails(lists(bob));
+});
+
+test("privacy setting: owner only, public or private", async () => {
+  const ref = (db) => doc(db, "users", ALICE, "settings", "privacy");
+  await assertSucceeds(setDoc(ref(as(ALICE)), { visibility: "private", updatedAt: Date.now() }));
+  await assertSucceeds(setDoc(ref(as(ALICE)), { visibility: "public", updatedAt: Date.now() }));
+  await assertFails(setDoc(ref(as(ALICE)), { visibility: "friends", updatedAt: Date.now() }));
+  await assertFails(setDoc(ref(as(BOB)), { visibility: "public", updatedAt: Date.now() }));
+  await assertFails(getDoc(ref(as(BOB))));
 });

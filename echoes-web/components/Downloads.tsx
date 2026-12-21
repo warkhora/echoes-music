@@ -62,9 +62,9 @@ export function Downloads() {
       id: "mac",
       name: "macOS",
       icon: AppleIcon,
-      requirement: "macOS 11 or later · Apple silicon & Intel",
+      requirement: "macOS 11 or later · one app for Apple silicon (M1–M4) and Intel",
       choices: [{ label: "Disk image (.dmg)", asset: d.macDmg }],
-      note: "The first time, Control-click the app and choose Open.",
+      note: "Open the .dmg and drag Echoes Music to Applications. It isn't from the App Store, so the first time Control-click it and choose Open (or System Settings → Privacy & Security → Open Anyway).",
     },
     {
       id: "linux",
@@ -123,7 +123,10 @@ export function Downloads() {
           {state.status === "none" && RELEASES_URL && <p>No release is published yet. <a className="text-[#b29bff] hover:underline" href={RELEASES_URL}>Watch for it on GitHub</a>.</p>}
           {state.status === "error" && RELEASES_URL && <p>Couldn&apos;t reach GitHub just now. <a className="text-[#b29bff] hover:underline" href={RELEASES_URL}>Open the latest release on GitHub</a>.</p>}
           {state.status === "ready" && <p><a className="text-[#b29bff] hover:underline" href={state.release.url}>Release notes and all files on GitHub</a></p>}
-          <p className="mt-3">You&apos;ll need Spotify Premium. Echoes walks you through setting up Spotify Soloist the first time you open it.</p>
+          <p className="mt-3">
+            You&apos;ll need Spotify Premium. Each person runs Spotify Soloist on their own computer (Echoes controls it locally), and Echoes walks you through
+            setting it up the first time you open it.
+          </p>
         </div>
       </div>
     </section>

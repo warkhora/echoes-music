@@ -1,6 +1,6 @@
 [package]
 name = "echoes-music"
-version = "0.1.1"
+version = "0.2.0"
 description = "Echoes Music desktop player"
 authors = ["you"]
 edition = "2024"

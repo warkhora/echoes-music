@@ -1,7 +1,8 @@
-// Lyrics from LRCLIB. Synced lyrics light up word by word (real word times when
-// the LRC has them, otherwise spread across the line), keep the current line in
-// view, and blur and fade lines by their distance from it; pointing at the
-// lyrics clears the blur. Plain lyrics are shown as text.
+// Lyrics from LRCLIB. Synced lyrics keep the current line in view and blur and
+// fade lines by their distance from it (pointing at the lyrics clears the
+// blur). Words fill as they're sung when the lyrics have real word times; with
+// line times only, the words are estimated ("Estimated word fill", the default)
+// or the whole line lights up ("Line focus", in Settings). Plain lyrics are text.
 import { Fragment, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { usePlayer } from "../player/PlayerProvider";
 import { metadata, useMetadata } from "../providers/metadata";
@@ -9,6 +10,7 @@ import type { LyricLine } from "../providers/metadata/types";
 import { positionAt, type PlaybackSnapshot, type Track } from "../providers/playback/types";
 import { MicIcon } from "./icons";
 import { distanceStyle, wordProgress, wordTimings } from "./lyricsTiming";
+import { useUiSettings } from "../settings/ui";
 
 /** Show a line a moment early, the way people read along. */
 const LEAD_MS = 250;
@@ -49,10 +51,13 @@ function useActiveLine(lines: LyricLine[], snapshot: PlaybackSnapshot) {
   return index;
 }
 
-function SyncedLyrics({ lines }: { lines: LyricLine[] }) {
+function SyncedLyrics({ lines, compact }: { lines: LyricLine[]; compact?: boolean }) {
   const { snapshot, seek } = usePlayer();
+  const { lyricsStyle } = useUiSettings();
   const active = useActiveLine(lines, snapshot);
-  const timings = useMemo(() => wordTimings(lines), [lines]);
+  const all = useMemo(() => wordTimings(lines), [lines]);
+  // Estimated words only fill when the user chose that; real word times always do.
+  const timings = useMemo(() => all.map((ws) => (lyricsStyle === "words" || ws[0]?.exact ? ws : [])), [all, lyricsStyle]);
   const duration = snapshot.track?.durationMs ?? 0;
   const box = useRef<HTMLDivElement>(null);
   const userScrollAt = useRef(0);
@@ -92,16 +97,17 @@ function SyncedLyrics({ lines }: { lines: LyricLine[] }) {
 
   const markUserScroll = () => (userScrollAt.current = Date.now());
   return (
-    <div className="lyrics synced" ref={box} onWheel={markUserScroll} onTouchMove={markUserScroll} onKeyDown={markUserScroll}>
+    <div className={`lyrics synced ${compact ? "compact" : ""}`} ref={box} onWheel={markUserScroll} onTouchMove={markUserScroll} onKeyDown={markUserScroll}>
       <div className="lyrics-pad" />
       {lines.map((l, i) => {
         const fall = distanceStyle(i - Math.max(active, 0));
         const words = timings[i];
+        const fills = words.length > 0;
         return (
         <p
           key={i}
           data-i={i}
-          className={`lyric ${i === active ? "active" : i < active ? "past" : ""} ${l.text ? "" : "gap"}`}
+          className={`lyric ${i === active ? "active" : i < active ? "past" : ""} ${l.text ? "" : "gap"} ${fills ? "fill" : ""}`}
           style={{ "--blur": `${fall.blur}px`, "--op": fall.opacity } as CSSProperties}
           onClick={() => {
             if (!canSeek) return;
@@ -110,14 +116,14 @@ function SyncedLyrics({ lines }: { lines: LyricLine[] }) {
           }}
           title={canSeek ? "Jump here" : undefined}
         >
-          {words.length
+          {fills
             ? words.map((w, j) => (
                 <Fragment key={j}>
                   <span className="w">{w.text}</span>
                   {j < words.length - 1 && " "}
                 </Fragment>
               ))
-            : "♪"}
+            : l.text || "♪"}
         </p>
         );
       })}
@@ -136,7 +142,7 @@ function Empty({ title, children }: { title: string; children?: React.ReactNode 
   );
 }
 
-export function LyricsView({ track }: { track: Track | null }) {
+export function LyricsView({ track, compact }: { track: Track | null; compact?: boolean }) {
   const key = track ? `lyrics:${track.uri}` : null;
   const { data, error, loading, reload } = useMetadata(key, () =>
     metadata.lyrics({
@@ -162,7 +168,7 @@ export function LyricsView({ track }: { track: Track | null }) {
   if (data.synced.length) {
     return (
       <>
-        <SyncedLyrics lines={data.synced} />
+        <SyncedLyrics lines={data.synced} compact={compact} />
         <p className="lyrics-credit">Lyrics from LRCLIB</p>
       </>
     );

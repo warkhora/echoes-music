@@ -1,9 +1,10 @@
+mod account;
 mod commands;
 mod google_auth;
 mod providers;
 
 use providers::metadata::{self, MetadataService};
-use providers::soloist::{config, SoloistService};
+use providers::soloist::SoloistService;
 use tauri::{Manager, RunEvent};
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -12,17 +13,19 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
-            let service = SoloistService::new(app.handle().clone());
-            let cfg = config::load(app.handle());
-            if cfg.onboarding_done && cfg.auto_start {
-                service.start();
-            }
+            // Soloist starts once the frontend says which Echoes account is
+            // signed in (account_activate): each account has its own pairing.
             app.manage(MetadataService::new(app.handle().clone()));
-            app.manage(service);
+            app.manage(SoloistService::new(app.handle().clone()));
+            tauri::async_runtime::spawn(MetadataService::prefetch_loop(app.handle().clone()));
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             google_auth::google_sign_in,
+            commands::account_activate,
+            commands::account_deactivate,
+            commands::account_claim_legacy,
+            commands::account_decline_legacy,
             commands::soloist_get_setup,
             commands::soloist_save_setup,
             commands::soloist_remember_volume,
@@ -45,12 +48,15 @@ pub fn run() {
             metadata::metadata_settings,
             metadata::metadata_save_settings,
             metadata::metadata_monthly_listeners,
+            metadata::metadata_motion_cover,
             metadata::spotify_web_status,
             metadata::spotify_web_set_client_id,
             metadata::spotify_web_use_builtin,
             metadata::spotify_web_sign_in,
             metadata::spotify_web_refresh_status,
             metadata::spotify_web_sign_out,
+            metadata::spotify_web_liked_contains,
+            metadata::spotify_web_set_liked,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react";
+import { PeopleResults } from "../pages/PeoplePages";
 import { usePlayer } from "../player/PlayerProvider";
 import { formatTime } from "../player/hooks";
 import { MOCK_TRACKS } from "../providers/playback/mock";
@@ -101,11 +102,17 @@ export function SearchView() {
         <h1>Search</h1>
         <label className="search-box sq">
           <SearchIcon size={18} />
-          <input autoFocus value={q} onChange={(e) => setQ(e.currentTarget.value)} placeholder="Songs, artists or albums" />
+          <input autoFocus value={q} onChange={(e) => setQ(e.currentTarget.value)} placeholder="Songs, artists, albums or people" />
         </label>
-        <p className="muted small">Searches what's in your queue, history and the demo tracks for now.</p>
+        <p className="muted small">Finds songs in your queue, history and the demo tracks, and other Echoes listeners with a public profile.</p>
       </header>
-      {needle && <TrackTable rows={hits} onPlay={(i) => playList(hits, i, null)} emptyText={`No results for "${q.trim()}".`} />}
+      {needle && (
+        <section>
+          <h2 className="section-title">Songs</h2>
+          <TrackTable rows={hits} onPlay={(i) => playList(hits, i, null)} emptyText={`No songs for "${q.trim()}".`} />
+        </section>
+      )}
+      <PeopleResults text={q} />
     </div>
   );
 }

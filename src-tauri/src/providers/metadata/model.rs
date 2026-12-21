@@ -56,11 +56,14 @@ pub struct PlaylistSummary {
 pub struct AlbumSummary {
     pub uri: String,
     pub name: String,
-    /// "album", "single", "compilation"
+    /// "album", "single", "ep" (a "single" with 4+ songs), "compilation"
     pub album_type: Option<String>,
     pub image: Option<String>,
     pub release_date: Option<String>,
     pub artists: Vec<EntityRef>,
+    /// How many songs it has (tells EPs from singles).
+    #[serde(default)]
+    pub total_tracks: Option<u32>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]

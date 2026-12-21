@@ -83,3 +83,5 @@ export const SmartShuffleIcon = (p: P) => (
   <Svg {...p}><path d="M16 4h4v4" /><path d="M4 20 20 4" /><path d="M20 16v4h-4" /><path d="m15 15 5 5" /><path d="M4 4l5 5" /><path d="M6.5 13.5v3M5 15h3" strokeWidth={1.6} /></Svg>
 );
 export const InfoIcon = (p: P) => (<Svg {...p}><circle cx="12" cy="12" r="8.5" /><path d="M12 11v5" /><circle cx="12" cy="8" r="0.6" fill="currentColor" /></Svg>);
+export const ExpandIcon = (p: P) => (<Svg {...p}><path d="M14 4h6v6" /><path d="M20 4l-7 7" /><path d="M10 20H4v-6" /><path d="M4 20l7-7" /></Svg>);
+export const CollapseIcon = (p: P) => (<Svg {...p}><path d="M20 10h-6V4" /><path d="M14 10l7-7" /><path d="M4 14h6v6" /><path d="M10 14l-7 7" /></Svg>);

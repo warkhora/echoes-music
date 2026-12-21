@@ -13,6 +13,7 @@ export type Route =
   | { name: "settings" }
   | { name: "favorites" }
   | { name: "profile" }
+  | { name: "user"; uid: string }
   | { name: "playlist"; uri: string }
   | { name: "album"; uri: string }
   | { name: "artist"; uri: string; title?: string }
@@ -21,7 +22,7 @@ export type Route =
 const MAX_HISTORY = 100;
 
 export const sameRoute = (a: Route, b: Route) =>
-  a.name === b.name && ("uri" in a ? a.uri : "") === ("uri" in b ? b.uri : "");
+  a.name === b.name && ("uri" in a ? a.uri : "") === ("uri" in b ? b.uri : "") && ("uid" in a ? a.uid : "") === ("uid" in b ? b.uid : "");
 
 /** The page for a Spotify/demo link, or null if it has none. */
 export function routeFor(uri: string | null | undefined, title?: string): Route | null {

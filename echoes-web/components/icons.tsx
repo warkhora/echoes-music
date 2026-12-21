@@ -83,3 +83,15 @@ export const LinuxIcon = ({ size, ...p }: P) => (
     <path d="M10.3 19.4h3.4" /><circle cx="10.3" cy="7.6" r=".6" fill="currentColor" /><circle cx="13.7" cy="7.6" r=".6" fill="currentColor" /><path d="m10.8 9.8 1.2.8 1.2-.8" />
   </svg>
 );
+export const SparkleCoverIcon = ({ size, ...p }: P) => (
+  <svg {...base(size)} {...p}><rect x="3.5" y="3.5" width="17" height="17" rx="3.5" /><path d="M10 8.5v7l5.5-3.5z" /></svg>
+);
+export const ExpandIcon = ({ size, ...p }: P) => (
+  <svg {...base(size)} {...p}><path d="M14 4h6v6" /><path d="M20 4l-7 7" /><path d="M10 20H4v-6" /><path d="M4 20l7-7" /></svg>
+);
+export const PaletteIcon = ({ size, ...p }: P) => (
+  <svg {...base(size)} {...p}><path d="M12 3.5a8.5 8.5 0 1 0 0 17c1.2 0 1.8-.8 1.8-1.7 0-1.3-1.3-1.6-1.3-2.8 0-1 .8-1.6 1.8-1.6h2.2a4 4 0 0 0 4-4c0-3.8-3.8-6.9-8.5-6.9Z" /><circle cx="7.8" cy="11" r="1.1" /><circle cx="10.5" cy="7.4" r="1.1" /><circle cx="15" cy="7.8" r="1.1" /></svg>
+);
+export const PeopleIcon = ({ size, ...p }: P) => (
+  <svg {...base(size)} {...p}><circle cx="9" cy="8.5" r="3.2" /><path d="M3.5 19c.6-3.2 2.8-5 5.5-5s4.9 1.8 5.5 5" /><circle cx="17" cy="9.5" r="2.5" /><path d="M16 14.2c2.3-.3 4.1 1.3 4.6 4.3" /></svg>
+);
