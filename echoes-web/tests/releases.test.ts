@@ -38,3 +38,20 @@ test("reads the version from the tag", () => {
   assert.equal(r.version, "0.2.1");
   assert.equal(r.downloads.windowsExe?.name.endsWith("setup.exe"), true);
 });
+
+test("matches the names GitHub gives uploads (spaces become dots)", () => {
+  const d = pickDownloads([
+    a("Echoes.Music_0.1.0_x64-setup.exe"),
+    a("Echoes.Music_0.1.0_x64_en-US.msi"),
+    a("Echoes.Music_0.1.0_universal.dmg"),
+    a("Echoes.Music_0.1.0_amd64.AppImage"),
+    a("Echoes.Music_0.1.0_amd64.deb"),
+    a("Echoes.Music-0.1.0-1.x86_64.rpm"),
+  ]);
+  assert.equal(d.windowsExe?.name, "Echoes.Music_0.1.0_x64-setup.exe");
+  assert.equal(d.windowsMsi?.name, "Echoes.Music_0.1.0_x64_en-US.msi");
+  assert.equal(d.macDmg?.name, "Echoes.Music_0.1.0_universal.dmg");
+  assert.equal(d.linuxAppImage?.name, "Echoes.Music_0.1.0_amd64.AppImage");
+  assert.equal(d.linuxDeb?.name, "Echoes.Music_0.1.0_amd64.deb");
+  assert.equal(d.linuxRpm?.name, "Echoes.Music-0.1.0-1.x86_64.rpm");
+});
