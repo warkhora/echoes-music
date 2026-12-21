@@ -1,0 +1,143 @@
+// Run with: npm run test:rules   (starts the Firestore emulator, needs Java)
+import { readFileSync } from "node:fs";
+import { test, before, after, beforeEach } from "node:test";
+import {
+  assertFails,
+  assertSucceeds,
+  initializeTestEnvironment,
+} from "@firebase/rules-unit-testing";
+import {
+  addDoc, collection, doc, getDoc, serverTimestamp, setDoc, updateDoc, deleteDoc, Timestamp,
+} from "firebase/firestore";
+
+let env;
+const ALICE = "alice";
+const BOB = "bob";
+
+const profile = (email) => ({
+  schemaVersion: 1,
+  displayName: "Alice",
+  email,
+  photoURL: "",
+  preferences: { theme: "dark", volume: 0.8, crossfadeSeconds: 0 },
+  createdAt: serverTimestamp(),
+  updatedAt: serverTimestamp(),
+});
+const track = { source: "local", sourceId: "abc", title: "Song", artist: "Artist", album: "Album", durationMs: 180000 };
+
+const as = (uid) => env.authenticatedContext(uid, { email: `${uid}@example.com` }).firestore();
+
+before(async () => {
+  env = await initializeTestEnvironment({
+    projectId: "demo-echoes-music",
+    firestore: { rules: readFileSync("firestore.rules", "utf8"), host: "127.0.0.1", port: 8080 },
+  });
+});
+after(() => env.cleanup());
+beforeEach(() => env.clearFirestore());
+
+test("owner can create and read own profile", async () => {
+  const db = as(ALICE);
+  await assertSucceeds(setDoc(doc(db, "users", ALICE), profile("alice@example.com")));
+  await assertSucceeds(getDoc(doc(db, "users", ALICE)));
+});
+
+test("other users and signed-out users cannot read a profile", async () => {
+  await assertSucceeds(setDoc(doc(as(ALICE), "users", ALICE), profile("alice@example.com")));
+  await assertFails(getDoc(doc(as(BOB), "users", ALICE)));
+  await assertFails(getDoc(doc(env.unauthenticatedContext().firestore(), "users", ALICE)));
+});
+
+test("cannot write someone else's profile", async () => {
+  await assertFails(setDoc(doc(as(BOB), "users", ALICE), profile("bob@example.com")));
+});
+
+test("profile rejects extra fields and a fake email", async () => {
+  const db = as(ALICE);
+  await assertFails(setDoc(doc(db, "users", ALICE), { ...profile("alice@example.com"), isAdmin: true }));
+  await assertFails(setDoc(doc(db, "users", ALICE), profile("someone-else@example.com")));
+});
+
+test("old-app document can be replaced once with a clean profile", async () => {
+  await env.withSecurityRulesDisabled((ctx) =>
+    setDoc(doc(ctx.firestore(), "users", ALICE), { name: "old", tickets: 3 }),
+  );
+  await assertSucceeds(setDoc(doc(as(ALICE), "users", ALICE), profile("alice@example.com")));
+});
+
+test("createdAt cannot be changed after creation", async () => {
+  const db = as(ALICE);
+  await assertSucceeds(setDoc(doc(db, "users", ALICE), profile("alice@example.com")));
+  await assertFails(updateDoc(doc(db, "users", ALICE), { createdAt: Timestamp.fromMillis(0), updatedAt: serverTimestamp() }));
+  await assertSucceeds(updateDoc(doc(db, "users", ALICE), {
+    preferences: { theme: "light", volume: 0.5, crossfadeSeconds: 3 }, updatedAt: serverTimestamp(),
+  }));
+});
+
+test("playlists and tracks: owner only, validated", async () => {
+  const db = as(ALICE);
+  const pl = await assertSucceeds(addDoc(collection(db, "users", ALICE, "playlists"), {
+    name: "Chill", description: "", trackCount: 0, createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+  }));
+  await assertFails(addDoc(collection(db, "users", ALICE, "playlists"), {
+    name: "", description: "", trackCount: 0, createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+  }));
+  await assertSucceeds(addDoc(collection(db, "users", ALICE, "playlists", pl.id, "tracks"), {
+    ...track, position: 0, addedAt: serverTimestamp(),
+  }));
+  await assertFails(getDoc(doc(as(BOB), "users", ALICE, "playlists", pl.id)));
+});
+
+test("liked track id must match source:sourceId", async () => {
+  const db = as(ALICE);
+  await assertSucceeds(setDoc(doc(db, "users", ALICE, "likedTracks", "local:abc"), { ...track, likedAt: serverTimestamp() }));
+  await assertFails(setDoc(doc(db, "users", ALICE, "likedTracks", "spotify:xyz"), { ...track, likedAt: serverTimestamp() }));
+});
+
+test("history is append-only", async () => {
+  const db = as(ALICE);
+  const entry = await assertSucceeds(addDoc(collection(db, "users", ALICE, "history"), {
+    ...track, msPlayed: 1000, playedAt: serverTimestamp(),
+  }));
+  await assertFails(updateDoc(doc(db, "users", ALICE, "history", entry.id), { msPlayed: 5 }));
+  await assertSucceeds(deleteDoc(doc(db, "users", ALICE, "history", entry.id)));
+});
+
+test("old-app collections are locked", async () => {
+  const db = as(ALICE);
+  await assertFails(getDoc(doc(db, "feedback", "x")));
+  await assertFails(setDoc(doc(db, "articles", "x"), { title: "hi" }));
+  await assertFails(getDoc(doc(db, "users", ALICE, "tickets", "x")));
+});
+
+// ---------- Echoes library sync ----------
+
+const saved = { uri: "spotify:track:abc123", title: "Song", artists: [{ uri: "spotify:artist:x", name: "Artist" }], album: null, image: null, durationMs: 180000 };
+const pref = (p = "favorite") => ({ pref: p, track: saved, updatedAt: Date.now() });
+const pl = () => ({ name: "Road trip", description: "", cover: null, tracks: [saved], createdAt: Date.now(), updatedAt: Date.now(), deleted: false });
+
+test("track prefs: owner only, id must be the song's uri", async () => {
+  const db = as(ALICE);
+  await assertSucceeds(setDoc(doc(db, "users", ALICE, "trackPrefs", saved.uri), pref()));
+  await assertSucceeds(setDoc(doc(db, "users", ALICE, "trackPrefs", saved.uri), pref("none")));
+  await assertSucceeds(getDoc(doc(db, "users", ALICE, "trackPrefs", saved.uri)));
+  await assertFails(getDoc(doc(as(BOB), "users", ALICE, "trackPrefs", saved.uri)));
+  await assertFails(setDoc(doc(as(BOB), "users", ALICE, "trackPrefs", saved.uri), pref()));
+  await assertFails(setDoc(doc(db, "users", ALICE, "trackPrefs", "spotify:track:other"), pref()));
+  await assertFails(setDoc(doc(db, "users", ALICE, "trackPrefs", saved.uri), { ...pref(), pref: "love" }));
+  await assertFails(setDoc(doc(db, "users", ALICE, "trackPrefs", saved.uri), { ...pref(), extra: 1 }));
+  await assertFails(setDoc(doc(db, "users", ALICE, "trackPrefs", saved.uri), { ...pref(), updatedAt: Date.now() + 10 * 86400000 }));
+});
+
+test("echoes playlists: owner only, validated, cover must be a jpeg data url", async () => {
+  const db = as(ALICE);
+  const ref = doc(db, "users", ALICE, "echoesPlaylists", "a1b2c3d4e5f6");
+  await assertSucceeds(setDoc(ref, pl()));
+  await assertSucceeds(setDoc(ref, { ...pl(), cover: "data:image/jpeg;base64,AAAA" }));
+  await assertSucceeds(setDoc(ref, { ...pl(), tracks: [], deleted: true }));
+  await assertFails(getDoc(doc(as(BOB), "users", ALICE, "echoesPlaylists", "a1b2c3d4e5f6")));
+  await assertFails(setDoc(ref, { ...pl(), cover: "https://example.com/x.png" }));
+  await assertFails(setDoc(ref, { ...pl(), owner: "bob" }));
+  await assertFails(setDoc(ref, { ...pl(), tracks: Array.from({ length: 1001 }, () => saved) }));
+  await assertFails(setDoc(doc(db, "users", ALICE, "echoesPlaylists", "short"), pl()));
+});

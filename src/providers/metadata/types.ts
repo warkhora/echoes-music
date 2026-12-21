@@ -1,0 +1,157 @@
+// Normalized metadata model (mirrors src-tauri/src/providers/metadata/model.rs).
+// A field no source can provide is null / empty, never made up: the UI shows a
+// fallback for it.
+
+/** spotify = Spotify Web API, observed = seen while playing, demo = sample data. */
+export type MetaSource = "spotify" | "observed" | "demo";
+
+export interface EntityRef {
+  uri: string;
+  name: string;
+}
+
+export interface TrackRow {
+  uri: string;
+  title: string;
+  artists: EntityRef[];
+  album: EntityRef | null;
+  image: string | null;
+  durationMs: number;
+  explicit: boolean;
+  trackNumber: number | null;
+  discNumber: number | null;
+  /** Times you've played it in Echoes Music. */
+  yourPlays: number;
+  playable: boolean;
+}
+
+export interface PlaylistSummary {
+  uri: string;
+  name: string;
+  description: string | null;
+  image: string | null;
+  owner: string | null;
+  trackCount: number | null;
+}
+
+export interface AlbumSummary {
+  uri: string;
+  name: string;
+  albumType: string | null;
+  image: string | null;
+  releaseDate: string | null;
+  artists: EntityRef[];
+}
+
+export interface PlaylistPage {
+  playlist: PlaylistSummary;
+  tracks: TrackRow[];
+  playableContext: boolean;
+  source: MetaSource;
+  notes: string[];
+}
+
+export interface AlbumPage {
+  album: AlbumSummary;
+  label: string | null;
+  totalTracks: number | null;
+  copyrights: string[];
+  tracks: TrackRow[];
+  source: MetaSource;
+  notes: string[];
+}
+
+export interface Bio {
+  text: string;
+  source: string;
+  url: string | null;
+}
+
+export interface ArtistPage {
+  uri: string;
+  name: string;
+  image: string | null;
+  banner: string | null;
+  monthlyListeners: number | null;
+  followers: number | null;
+  genres: string[];
+  bio: Bio | null;
+  topTracks: TrackRow[];
+  albums: AlbumSummary[];
+  singles: AlbumSummary[];
+  source: MetaSource;
+  notes: string[];
+}
+
+export interface TrackPage {
+  track: TrackRow;
+  album: AlbumPage | null;
+  source: MetaSource;
+  notes: string[];
+}
+
+export interface PlaylistsResult {
+  playlists: PlaylistSummary[];
+  source: MetaSource;
+  notes: string[];
+}
+
+export interface WebStatus {
+  configured: boolean;
+  signedIn: boolean;
+  userName: string | null;
+  redirectUri: string;
+  clientId: string | null;
+}
+
+export interface MetadataSettings {
+  wikipediaBios: boolean;
+}
+
+export interface LyricLine {
+  timeMs: number;
+  /** Empty for an instrumental break. */
+  text: string;
+}
+
+/** From LRCLIB. `synced` is empty when only plain lyrics exist. */
+export interface Lyrics {
+  found: boolean;
+  instrumental: boolean;
+  synced: LyricLine[];
+  plain: string | null;
+  source: string;
+}
+
+export interface LyricsQuery {
+  uri: string;
+  title: string;
+  artist: string;
+  album: string | null;
+  durationMs: number;
+}
+
+export interface ArtistStat {
+  uri: string;
+  name: string;
+  plays: number;
+}
+
+/** Listening numbers counted in Echoes Music. */
+export interface ProfileStats {
+  totalPlays: number;
+  tracksPlayed: number;
+  listeningMs: number;
+  topTracks: TrackRow[];
+  topArtists: ArtistStat[];
+}
+
+export const LIKED_SONGS_URI = "spotify:collection:tracks";
+
+/** "spotify:album:ID" → "album" (also for "mock:album:x"). */
+export function uriKind(uri: string | null | undefined): string | null {
+  if (!uri) return null;
+  const parts = uri.split(":");
+  if (uri === LIKED_SONGS_URI) return "playlist";
+  return parts.length >= 3 ? parts[1] : null;
+}

@@ -1,0 +1,185 @@
+rules_version = '2';
+
+// Echoes Music: Firestore security rules.
+//
+// Model: every piece of data belongs to one user and lives under users/{uid}.
+// A signed-in user can read and write only their own subtree, and only in the
+// shapes below. Everything not matched here is denied (including all
+// collections from the previous app).
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ---------- Helpers ----------
+
+    function isOwner(uid) {
+      return request.auth != null && request.auth.uid == uid;
+    }
+
+    function hasExactly(d, keys) {
+      return d.keys().hasAll(keys) && d.keys().hasOnly(keys);
+    }
+
+    function str(v, min, max) {
+      return v is string && v.size() >= min && v.size() <= max;
+    }
+
+    function isTrack(d) {
+      return d.source in ['local', 'spotify']
+        && str(d.sourceId, 1, 200)
+        && str(d.title, 0, 300)
+        && str(d.artist, 0, 300)
+        && str(d.album, 0, 300)
+        && d.durationMs is int && d.durationMs >= 0 && d.durationMs <= 86400000;
+    }
+
+    function trackKeys() {
+      return ['source', 'sourceId', 'title', 'artist', 'album', 'durationMs'];
+    }
+
+    function isPreferences(p) {
+      return p is map
+        && hasExactly(p, ['theme', 'volume', 'crossfadeSeconds'])
+        && p.theme in ['dark', 'light', 'system']
+        && p.volume is number && p.volume >= 0 && p.volume <= 1
+        && p.crossfadeSeconds is number && p.crossfadeSeconds >= 0 && p.crossfadeSeconds <= 12;
+    }
+
+    function isProfile(d) {
+      return hasExactly(d, ['schemaVersion', 'displayName', 'email', 'photoURL',
+                            'preferences', 'createdAt', 'updatedAt'])
+        && d.schemaVersion == 1
+        && str(d.displayName, 0, 100)
+        && d.email == request.auth.token.get('email', '')
+        && str(d.photoURL, 0, 2048)
+        && isPreferences(d.preferences)
+        && d.updatedAt == request.time;
+    }
+
+    // ---------- users/{uid} ----------
+
+    match /users/{uid} {
+      allow read, delete: if isOwner(uid);
+
+      allow create: if isOwner(uid)
+        && isProfile(request.resource.data)
+        && request.resource.data.createdAt == request.time;
+
+      allow update: if isOwner(uid)
+        && isProfile(request.resource.data)
+        && (
+          // normal edits keep the original creation time
+          request.resource.data.createdAt == resource.data.get('createdAt', null)
+          // one-time replacement of a leftover document from the old app
+          || (resource.data.get('schemaVersion', 0) != 1
+              && request.resource.data.createdAt == request.time)
+        );
+
+      // ---------- Playlists ----------
+      match /playlists/{playlistId} {
+        function isPlaylist(d) {
+          return hasExactly(d, ['name', 'description', 'trackCount', 'createdAt', 'updatedAt'])
+            && str(d.name, 1, 200)
+            && str(d.description, 0, 1000)
+            && d.trackCount is int && d.trackCount >= 0 && d.trackCount <= 10000
+            && d.updatedAt == request.time;
+        }
+
+        allow read, delete: if isOwner(uid);
+        allow create: if isOwner(uid)
+          && isPlaylist(request.resource.data)
+          && request.resource.data.createdAt == request.time;
+        allow update: if isOwner(uid)
+          && isPlaylist(request.resource.data)
+          && request.resource.data.createdAt == resource.data.createdAt;
+
+        match /tracks/{trackId} {
+          function isPlaylistTrack(d) {
+            return hasExactly(d, trackKeys().concat(['position', 'addedAt']))
+              && isTrack(d)
+              && d.position is int && d.position >= 0 && d.position <= 10000;
+          }
+
+          allow read, delete: if isOwner(uid);
+          allow create: if isOwner(uid)
+            && isPlaylistTrack(request.resource.data)
+            && request.resource.data.addedAt == request.time;
+          allow update: if isOwner(uid)
+            && isPlaylistTrack(request.resource.data)
+            && request.resource.data.addedAt == resource.data.addedAt;
+        }
+      }
+
+      // ---------- Liked tracks (doc id = "source:sourceId") ----------
+      match /likedTracks/{key} {
+        allow read, delete: if isOwner(uid);
+        allow create, update: if isOwner(uid)
+          && hasExactly(request.resource.data, trackKeys().concat(['likedAt']))
+          && isTrack(request.resource.data)
+          && key == request.resource.data.source + ':' + request.resource.data.sourceId
+          && request.resource.data.likedAt == request.time;
+      }
+
+      // ---------- Echoes library (synced by the app; newest change wins) ----------
+      // Times are the client's milliseconds (Date.now()), used only to merge
+      // changes between devices. Removals are kept as tombstones so they sync.
+
+      function isSavedTrack(t) {
+        return t is map
+          && t.keys().hasAll(['uri', 'title', 'artists', 'album', 'image', 'durationMs'])
+          && t.keys().hasOnly(['uri', 'title', 'artists', 'album', 'image', 'durationMs'])
+          && str(t.uri, 1, 200)
+          && str(t.title, 0, 300)
+          && t.artists is list && t.artists.size() <= 20
+          && (t.album == null || t.album is map)
+          && (t.image == null || str(t.image, 0, 2048))
+          && t.durationMs is int && t.durationMs >= 0 && t.durationMs <= 86400000;
+      }
+
+      function isClientTime(v) {
+        return v is int && v > 0 && v <= request.time.toMillis() + 86400000;
+      }
+
+      // Favorite / dislike per song (doc id = "spotify:track:<id>")
+      match /trackPrefs/{key} {
+        allow read, delete: if isOwner(uid);
+        allow create, update: if isOwner(uid)
+          && key.matches('^spotify:track:[A-Za-z0-9]{1,64}$')
+          && hasExactly(request.resource.data, ['pref', 'track', 'updatedAt'])
+          && request.resource.data.pref in ['favorite', 'dislike', 'none']
+          && isSavedTrack(request.resource.data.track)
+          && request.resource.data.track.uri == key
+          && isClientTime(request.resource.data.updatedAt);
+      }
+
+      // Playlists made in Echoes (songs and a small cover image inline)
+      match /echoesPlaylists/{playlistId} {
+        allow read, delete: if isOwner(uid);
+        allow create, update: if isOwner(uid)
+          && playlistId.matches('^[A-Za-z0-9]{8,64}$')
+          && hasExactly(request.resource.data, ['name', 'description', 'cover', 'tracks', 'createdAt', 'updatedAt', 'deleted'])
+          && str(request.resource.data.name, 0, 200)
+          && str(request.resource.data.description, 0, 1000)
+          && (request.resource.data.cover == null
+              || (str(request.resource.data.cover, 0, 300000) && request.resource.data.cover.matches('^data:image/jpeg;base64,.*')))
+          && request.resource.data.tracks is list && request.resource.data.tracks.size() <= 1000
+          && request.resource.data.deleted is bool
+          && isClientTime(request.resource.data.createdAt)
+          && isClientTime(request.resource.data.updatedAt);
+      }
+
+      // ---------- Listening history (append-only) ----------
+      match /history/{entryId} {
+        allow read, delete: if isOwner(uid);
+        allow create: if isOwner(uid)
+          && hasExactly(request.resource.data, trackKeys().concat(['msPlayed', 'playedAt']))
+          && isTrack(request.resource.data)
+          && request.resource.data.msPlayed is int
+          && request.resource.data.msPlayed >= 0
+          && request.resource.data.msPlayed <= 86400000
+          && request.resource.data.playedAt == request.time;
+        allow update: if false;
+      }
+    }
+  }
+}

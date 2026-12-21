@@ -1,0 +1,153 @@
+// Artist page: full-width banner with the name, Top 10 next to the latest
+// release, then albums & singles and the biography.
+import { useState } from "react";
+import { openExternal } from "../components/Links";
+import { usePlayer } from "../player/PlayerProvider";
+import { useNav } from "../nav/Navigation";
+import { metadata, useMetadata } from "../providers/metadata";
+import type { AlbumSummary, ArtistPage as ArtistData } from "../providers/metadata/types";
+import { PlayIcon } from "../components/icons";
+import { AlbumCard, Notes, PageState, PlayButton, SmartShuffleButton, SourceBadge, TrackTable, formatCount, formatDate } from "./common";
+
+export function useArtist(uri: string | null | undefined, name?: string) {
+  return useMetadata<ArtistData>(uri ? `artist:${uri}` : null, () => metadata.artist(uri!, name));
+}
+
+export function listenersText(a: ArtistData) {
+  if (a.monthlyListeners != null) return `${formatCount(a.monthlyListeners)} monthly listeners`;
+  if (a.followers != null) return `${formatCount(a.followers)} followers`;
+  return null;
+}
+
+const TOP = 10;
+type ReleaseFilter = "all" | "album" | "single";
+
+const typeLabel = (a: AlbumSummary) => (a.albumType === "single" ? "Single" : a.albumType === "compilation" ? "Compilation" : "Album");
+
+/** Newest first; releases without a date last. */
+function byDate(list: AlbumSummary[]) {
+  return [...list].sort((a, b) => (b.releaseDate ?? "").localeCompare(a.releaseDate ?? ""));
+}
+
+function LatestRelease({ a }: { a: AlbumSummary }) {
+  const { navigate } = useNav();
+  const { mode, playUri } = usePlayer();
+  const playable = mode === "live" && a.uri.startsWith("spotify:album:");
+  return (
+    <div className="latest sq">
+      <span className="latest-label">Latest release</span>
+      <div className="latest-frame sq" role="button" tabIndex={0} onClick={() => navigate({ name: "album", uri: a.uri })}
+        onKeyDown={(e) => e.key === "Enter" && navigate({ name: "album", uri: a.uri })} title={`Open ${a.name}`}>
+        {a.image ? <img src={a.image} alt="" draggable={false} /> : <span className="art-empty">{a.name.slice(0, 1)}</span>}
+        {playable && (
+          <button
+            className="latest-play sq"
+            aria-label={`Play ${a.name}`}
+            title={`Play ${a.name}`}
+            onClick={(e) => {
+              e.stopPropagation();
+              playUri(a.uri);
+            }}
+          >
+            <PlayIcon size={22} />
+          </button>
+        )}
+      </div>
+      <button className="latest-name ent-link" onClick={() => navigate({ name: "album", uri: a.uri })}>{a.name}</button>
+      <small className="muted">{[formatDate(a.releaseDate), typeLabel(a)].filter(Boolean).join(" · ")}</small>
+    </div>
+  );
+}
+
+export function ArtistPage({ uri, title }: { uri: string; title?: string }) {
+  const { data, error, loading, reload } = useArtist(uri, title);
+  const { playList, playSmart } = usePlayer();
+  const [filter, setFilter] = useState<ReleaseFilter>("all");
+  const [bioOpen, setBioOpen] = useState(false);
+  if (!data) return <PageState loading={loading} error={error} onRetry={reload} />;
+
+  const listeners = listenersText(data);
+  const top = data.topTracks.slice(0, TOP);
+  const play = (i: number) => playList(top, i, null);
+  const banner = data.banner ?? data.image;
+  const releases = byDate([...data.albums, ...data.singles]);
+  const latest = releases[0] ?? null;
+  const shown = filter === "all" ? releases : byDate(filter === "album" ? data.albums : data.singles);
+
+  return (
+    <div className="view artist-view">
+      <header className={`artist-banner-wrap ${banner ? "" : "no-banner"}`}>
+        {banner && <div className="artist-banner" style={{ backgroundImage: `url("${banner}")` }} />}
+        <div className="artist-banner-text">
+          <span className="page-kind">Artist</span>
+          <h1 title={data.name} className={data.name.length > 22 ? "long" : ""}>{data.name}</h1>
+          <p className="hero-meta">{listeners ?? <span title="Spotify doesn't share monthly listener numbers with apps">Monthly listeners not available</span>}</p>
+        </div>
+      </header>
+
+      <div className="page-actions">
+        <PlayButton onClick={() => play(0)} disabled={!top.length} label={`Play ${data.name}`} />
+        <SmartShuffleButton onClick={() => playSmart(top, null)} disabled={top.length < 2} />
+        <SourceBadge source={data.source} />
+        {data.genres.slice(0, 4).map((g) => <span key={g} className="chip sq genre">{g}</span>)}
+      </div>
+
+      <div className={`artist-columns ${latest ? "" : "single"}`}>
+        <section>
+          <h2 className="section-title">Top 10</h2>
+          <TrackTable rows={top} onPlay={play} showAlbum={false} emptyText="No songs by this artist have played in Echoes Music yet." />
+          {data.source !== "demo" && top.length > 0 && (
+            <p className="muted small table-note">"Plays" counts your listens in Echoes Music. Spotify doesn't share global play counts with apps.</p>
+          )}
+        </section>
+        {latest && (
+          <aside>
+            <LatestRelease a={latest} />
+          </aside>
+        )}
+      </div>
+
+      {releases.length > 0 && (
+        <section>
+          <div className="section-head">
+            <h2 className="section-title">Albums &amp; Singles</h2>
+            <div className="filter-chips" role="tablist" aria-label="Show">
+              {([["all", "All"], ["album", "Albums"], ["single", "Singles & EPs"]] as const).map(([id, label]) => (
+                <button key={id} role="tab" aria-selected={filter === id} className={`chip-btn sq ${filter === id ? "on" : ""}`} onClick={() => setFilter(id)}
+                  disabled={id === "album" ? !data.albums.length : id === "single" ? !data.singles.length : false}>
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
+          <div className="card-grid">{shown.map((a) => <AlbumCard key={a.uri} a={a} />)}</div>
+        </section>
+      )}
+
+      <section>
+        <h2 className="section-title">About</h2>
+        <div className="about-card sq">
+          {data.image && <div className="about-img" style={{ backgroundImage: `url("${data.image}")` }} />}
+          <div className="about-body">
+            {listeners && <strong className="about-listeners">{listeners}</strong>}
+            {data.bio ? (
+              <>
+                <p className={`about-text ${bioOpen ? "open" : ""}`}>{data.bio.text}</p>
+                {data.bio.text.length > 420 && (
+                  <button className="link-btn" onClick={() => setBioOpen((o) => !o)}>{bioOpen ? "Show less" : "Show more"}</button>
+                )}
+                <p className="muted small">
+                  Biography: {data.bio.url ? <a href={data.bio.url} onClick={(e) => (e.preventDefault(), openExternal(data.bio!.url!))}>{data.bio.source}</a> : data.bio.source}
+                  {data.bio.source === "Wikipedia" && " (CC BY-SA)"}
+                </p>
+              </>
+            ) : (
+              <p className="muted">No biography available for this artist yet.</p>
+            )}
+          </div>
+        </div>
+      </section>
+      <Notes notes={data.notes} />
+    </div>
+  );
+}
