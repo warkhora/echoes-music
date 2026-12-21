@@ -49,4 +49,4 @@ The builds aren't code-signed, so Windows SmartScreen and macOS Gatekeeper warn 
 ## Website
 
 The download site lives in `echoes-web/` (see its README). It reads the latest release from
-GitHub, so set `NEXT_PUBLIC_GITHUB_REPO` to this repository's `owner/name` there and in Vercel.
+GitHub. To deploy on Vercel, import this repository and set Root Directory to `echoes-web`.

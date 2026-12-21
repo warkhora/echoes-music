@@ -25,7 +25,8 @@ npm run build
 
 ## Downloads
 
-`NEXT_PUBLIC_GITHUB_REPO` names the repository whose GitHub Releases hold the installers.
+The download buttons use the GitHub Releases of this project's repository (`DEFAULT_REPO` in
+`lib/site.ts`); set `NEXT_PUBLIC_GITHUB_REPO` to use another one.
 The page asks `https://api.github.com/repos/<owner>/<name>/releases/latest` (no token, cached
 for 10 minutes per visitor) and links each platform to its file:
 
@@ -34,7 +35,7 @@ for 10 minutes per visitor) and links each platform to its file:
 - Linux: `.AppImage`, `.deb` (and `.rpm` if present)
 
 If a file is missing, its button opens the release page on GitHub. If no release is published
-(or the variable isn't set), the buttons say "Soon".
+yet, the buttons say "Soon".
 
 Releases are made by `.github/workflows/release.yml` in the main project when a `v*.*.*` tag is pushed.
 
@@ -42,5 +43,4 @@ Releases are made by `.github/workflows/release.yml` in the main project when a 
 
 1. Import the GitHub repository in Vercel.
 2. Set **Root Directory** to `echoes-web` (Framework preset: Next.js is detected).
-3. Add the environment variable `NEXT_PUBLIC_GITHUB_REPO` = `owner/name`.
-4. Deploy. Pushes to the main branch redeploy automatically.
+3. Deploy. Pushes to the main branch redeploy automatically.
