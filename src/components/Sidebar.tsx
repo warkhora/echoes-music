@@ -1,7 +1,7 @@
 import { usePlayer } from "../player/PlayerProvider";
 import { inTauri, soloist } from "../providers/playback/soloist";
 import { useNav, type Route } from "../nav/Navigation";
-import { usePlaylists } from "../pages/CollectionPages";
+import { usePlaylists } from "../providers/metadata/usePlaylists";
 import { LIKED_SONGS_URI } from "../providers/metadata/types";
 import { describeConnection } from "./connection";
 import { HeartIcon, HomeIcon, LibraryIcon, PlaylistIcon, PlusIcon, SearchIcon, SettingsIcon } from "./icons";

@@ -36,16 +36,40 @@ Types and helpers: `src/lib/db.ts`. Security rules: `firestore.rules`. Each user
 Linux (`.deb`, `.AppImage`, `.rpm`) when a version tag is pushed, and attaches them to one
 GitHub Release. The release stays a draft until all three platforms have finished, then it's published.
 
-1. No secrets are needed: the Firebase web config and the built-in Spotify Client ID are in the source.
-2. Set the version in `src-tauri/tauri.conf.json` (and `package.json`), commit, then:
+1. The Firebase web config and the built-in Spotify Client ID are in the source, so they need no
+   secrets. Updates inside the app do, see below.
+2. Write what's new in `release-notes/<version>.md`. It's shown on GitHub, on the website and in the
+   app's update window.
+3. Set the version in `src-tauri/tauri.conf.json` (and `package.json`), commit, then:
    `git tag v0.1.0 && git push origin v0.1.0`
    The workflow refuses a tag that doesn't match the version in `tauri.conf.json`.
+
+### Updates inside the app
+
+Installed copies look at `latest.json` of the newest release (at start, then every 30 seconds) and only
+install files signed with our own key. To turn this on, once:
+
+1. Make a key pair outside this repository and choose a password:
+   `npx tauri signer generate -w "$HOME\.tauri\echoes-music.key"`
+2. Put the text of `echoes-music.key.pub` in `plugins.updater.pubkey` in `src-tauri/tauri.conf.json`.
+   The public key is meant to be public.
+3. Add two repository secrets (Settings → Secrets and variables → Actions):
+   `TAURI_SIGNING_PRIVATE_KEY` (the whole text of `echoes-music.key`) and
+   `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`.
+
+Keep a backup of the private key and its password. Without them, installed copies can never be updated
+again. While `pubkey` is empty, updates are off and releases are built as before.
+
+The parts: `src-tauri/src/updater.rs` (checking, "Later" for 48 hours, installing), `src/updates/` (the
+window), `src-tauri/tauri.updater.conf.json` (makes signed files, used only by the workflow) and
+`scripts/latest-json.mjs`. To try the window in a development build, set `ECHOES_UPDATE_TEST_URL` to the
+address of a `latest.json`.
 
 To build one platform into an existing release (for example when a Mac runner wasn't available),
 open Actions → Release → Run workflow, enter the tag and choose the platform. For the Mac you can
 pick an Apple silicon or an Intel runner; both produce the universal `.dmg`.
 
-The builds aren't code-signed, so Windows SmartScreen and macOS Gatekeeper warn on first launch.
+The builds have no Windows or Apple code signature (the update key is something else), so Windows SmartScreen and macOS Gatekeeper warn on first launch.
 
 ## Website
 

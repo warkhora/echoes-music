@@ -3,11 +3,14 @@
 // Now Playing panel.
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { useLibrary, type SavedTrack } from "../library/LibraryProvider";
+import { playlistIdOf, playlistUri, useLibrary, visibilityOf, type SavedTrack } from "../library/LibraryProvider";
+import { metadata } from "../providers/metadata";
+import { usePlaylists } from "../providers/metadata/usePlaylists";
+import { canShare } from "../social/spotifyPlaylists";
 import { useToggleLike } from "../library/spotifyLikes";
 import { usePlayer } from "../player/PlayerProvider";
 import { useNav } from "../nav/Navigation";
-import { ChevronLeftIcon, ChevronRightIcon, CloseIcon, HeartIcon, MoreIcon, PlusIcon, QueueIcon, TrashIcon } from "./icons";
+import { ChevronLeftIcon, ChevronRightIcon, CloseIcon, HeartIcon, LockIcon, MoreIcon, PlusIcon, QueueIcon, TrashIcon } from "./icons";
 
 export function FavoriteButton({ track, size = 17, className = "" }: { track: SavedTrack | null; size?: number; className?: string }) {
   const lib = useLibrary();
@@ -39,6 +42,46 @@ function MenuItem({ icon, children, onClick, danger }: { icon?: ReactNode; child
   );
 }
 
+/** Adds songs to one of your own playlists (Echoes or Spotify) and says how it went. */
+export function useAddToPlaylist() {
+  const lib = useLibrary();
+  const { notify } = usePlayer();
+  return async (uri: string, name: string, tracks: SavedTrack[]): Promise<boolean> => {
+    const id = playlistIdOf(uri);
+    try {
+      const uris = tracks.map((t) => t.uri).filter((u) => u.startsWith("spotify:track:"));
+      if (!id && !uris.length) return notify("Only Spotify songs can go in a Spotify playlist."), false;
+      const n = id ? lib.addToPlaylist(id, tracks) : await metadata.addToSpotifyPlaylist(uri, uris);
+      if (n === "not-yours") notify("You can only add songs to your own playlists.");
+      else if (n === "full") notify(`${name} is full.`);
+      else notify(n === 0 ? `Already in ${name}.` : n === 1 ? `Added to ${name}.` : `Added ${n} songs to ${name}.`);
+      return typeof n === "number";
+    } catch (e) {
+      notify(typeof e === "string" ? e : `Couldn't add to ${name}.`);
+      return false;
+    }
+  };
+}
+
+/** Every playlist you own, Public or Private. Other people's (also ones you follow) are never listed. */
+function PlaylistChoices({ onPick }: { onPick: (uri: string, name: string) => void }) {
+  const lib = useLibrary();
+  const { data, loading } = usePlaylists();
+  const spotify = data?.source === "spotify" ? data.playlists.filter(canShare) : [];
+  const headings = lib.playlists.length > 0 && spotify.length > 0;
+  return (
+    <div className="menu-scroll">
+      {headings && <p className="menu-note">Made in Echoes</p>}
+      {lib.playlists.map((p) => (
+        <MenuItem key={p.id} icon={visibilityOf(p) === "private" ? <LockIcon size={14} /> : undefined} onClick={() => onPick(playlistUri(p.id), p.name)}>{p.name}</MenuItem>
+      ))}
+      {spotify.length > 0 && <p className="menu-note">Your Spotify playlists</p>}
+      {spotify.map((p) => <MenuItem key={p.uri} onClick={() => onPick(p.uri, p.name)}>{p.name}</MenuItem>)}
+      {!lib.playlists.length && !spotify.length && <p className="menu-note">{loading ? "Loading your playlists…" : "No playlists of your own yet."}</p>}
+    </div>
+  );
+}
+
 /** "…" menu for one or more songs. `onRemove` adds "Remove from this playlist". */
 export function TrackMenu({ tracks, onRemove, size = 18, className = "" }: { tracks: SavedTrack[]; onRemove?: () => void; size?: number; className?: string }) {
   const [open, setOpen] = useState(false);
@@ -48,6 +91,7 @@ export function TrackMenu({ tracks, onRemove, size = 18, className = "" }: { tra
   const menu = useRef<HTMLDivElement>(null);
   const lib = useLibrary();
   const toggleLike = useToggleLike();
+  const addTo = useAddToPlaylist();
   const { addToQueue, notify } = usePlayer();
   const { open: openUri } = useNav();
   const one = tracks.length === 1 ? tracks[0] : null;
@@ -71,27 +115,25 @@ export function TrackMenu({ tracks, onRemove, size = 18, className = "" }: { tra
       if (!menu.current?.contains(e.target as Node) && !btn.current?.contains(e.target as Node)) close();
     };
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && close();
+    // The page moved under the menu. (Scrolling the menu's own playlist list must not close it.)
+    const onScroll = (e: Event) => !menu.current?.contains(e.target as Node) && close();
     window.addEventListener("mousedown", onDown);
     window.addEventListener("keydown", onKey);
     window.addEventListener("blur", close);
     window.addEventListener("resize", close);
-    document.addEventListener("scroll", close, true);
+    document.addEventListener("scroll", onScroll, true);
     return () => {
       window.removeEventListener("mousedown", onDown);
       window.removeEventListener("keydown", onKey);
       window.removeEventListener("blur", close);
       window.removeEventListener("resize", close);
-      document.removeEventListener("scroll", close, true);
+      document.removeEventListener("scroll", onScroll, true);
     };
   }, [open]);
 
   const done = (fn: () => void) => () => {
     setOpen(false);
     fn();
-  };
-  const addTo = (id: string, name: string) => {
-    const n = lib.addToPlaylist(id, tracks);
-    notify(n === 0 ? `Already in ${name}.` : n === 1 ? `Added to ${name}.` : `Added ${n} songs to ${name}.`);
   };
 
   return (
@@ -158,12 +200,7 @@ export function TrackMenu({ tracks, onRemove, size = 18, className = "" }: { tra
                 >
                   New playlist
                 </MenuItem>
-                <div className="menu-scroll">
-                  {lib.playlists.map((p) => (
-                    <MenuItem key={p.id} onClick={done(() => addTo(p.id, p.name))}>{p.name}</MenuItem>
-                  ))}
-                </div>
-                {!lib.playlists.length && <p className="menu-note">No Echoes playlists yet.</p>}
+                <PlaylistChoices onPick={(uri, name) => done(() => void addTo(uri, name, tracks))()} />
               </>
             )}
           </div>,

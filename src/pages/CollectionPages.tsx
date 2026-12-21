@@ -1,6 +1,7 @@
 // Playlists overview, playlist, album and song pages.
 import { usePlayer } from "../player/PlayerProvider";
 import { metadata, useMetadata } from "../providers/metadata";
+import { usePlaylists } from "../providers/metadata/usePlaylists";
 import type { AlbumPage as AlbumData, TrackRow } from "../providers/metadata/types";
 import { LIKED_SONGS_URI } from "../providers/metadata/types";
 import { ArtistLinks, EntityLink } from "../components/Links";
@@ -9,14 +10,10 @@ import { AlbumCard, Notes, PageHero, PageState, PlayButton, PlaylistArt, Playlis
 import { useState } from "react";
 import { playlistUri, useLibrary, visibilityOf } from "../library/LibraryProvider";
 import { PlaylistEditor } from "./LibraryPages";
+import { RecommendedForPlaylist } from "../components/Recommended";
 import { HeartIcon, LockIcon, PlusIcon } from "../components/icons";
 import { SpotifyPlaylistVisibility } from "../components/VisibilityToggle";
 import { canShare } from "../social/spotifyPlaylists";
-
-export function usePlaylists() {
-  const { mode } = usePlayer();
-  return useMetadata(`playlists:${mode}`, () => metadata.playlists(mode === "mock"));
-}
 
 const totalMs = (rows: TrackRow[]) => rows.reduce((s, r) => s + r.durationMs, 0);
 
@@ -90,7 +87,7 @@ function SpotifyPlaylistGrid({ data }: { data: NonNullable<ReturnType<typeof use
 
 export function PlaylistPage({ uri }: { uri: string }) {
   const { data, error, loading, reload } = useMetadata(`playlist:${uri}`, () => metadata.playlist(uri));
-  const { playList, playSmart } = usePlayer();
+  const { playList, playSmart, notify } = usePlayer();
   // The list of your playlists says which are yours, also when this page was cached before that was known.
   const listed = usePlaylists().data?.playlists.find((x) => x.uri === uri);
   if (!data) return <PageState loading={loading} error={error} onRetry={reload} />;
@@ -99,6 +96,15 @@ export function PlaylistPage({ uri }: { uri: string }) {
   const ctx = { uri: p.uri, name: p.name, playable: data.playableContext };
   const play = (i: number) => playList(data.tracks, i, ctx);
   const count = p.trackCount ?? data.tracks.length;
+  // Only the owner can change a playlist (Echoes asks Spotify again before every change).
+  const mine = data.source === "spotify" && canShare(own);
+  const remove = (i: number) => {
+    const t = data.tracks[i];
+    metadata.removeFromSpotifyPlaylist(uri, t.uri).then(
+      () => notify(`Removed ${t.title} from ${p.name}.`),
+      (e) => notify(typeof e === "string" ? e : "Couldn't change that playlist."),
+    );
+  };
   return (
     <div className="view">
       <PageHero image={uri === LIKED_SONGS_URI ? null : p.image} kind={uri === LIKED_SONGS_URI ? "Collection" : "Playlist"} title={p.name}>
@@ -114,7 +120,8 @@ export function PlaylistPage({ uri }: { uri: string }) {
       </div>
       {canShare(own) && <SpotifyPlaylistVisibility p={own} />}
       <Notes notes={data.notes} />
-      <TrackTable rows={data.tracks} onPlay={play} emptyText="Nothing from this playlist has played in Echoes Music yet." />
+      <TrackTable rows={data.tracks} onPlay={play} onRemove={mine ? remove : undefined} emptyText="Nothing from this playlist has played in Echoes Music yet." />
+      {uri !== LIKED_SONGS_URI && data.tracks.length > 0 && <RecommendedForPlaylist uri={uri} name={p.name} rows={data.tracks} mine={mine} />}
     </div>
   );
 }

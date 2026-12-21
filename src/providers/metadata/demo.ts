@@ -3,7 +3,7 @@
 // and only ever shown for `mock:` items, labelled as demo.
 import { MOCK_PLAYLISTS, MOCK_TRACKS, mockCover } from "../playback/mock";
 import type { Track } from "../playback/types";
-import type { AlbumPage, AlbumSummary, ArtistPage, Listening, Picks, PlaylistPage, PlaylistSummary, PlaylistsResult, SearchResults, TrackPage, TrackRow } from "./types";
+import type { AlbumPage, AlbumSummary, ArtistPage, Listening, Picks, PlaylistPage, PlaylistSummary, PlaylistsResult, SearchResults, TrackPage, TrackRow, Recommendations, RecommendRequest } from "./types";
 
 function hash(s: string) {
   let h = 2166136261;
@@ -138,6 +138,13 @@ export const demo = {
     const t = MOCK_TRACKS.find((x) => x.uri === uri);
     if (!t) throw "That demo song doesn't exist.";
     return { track: rowFromTrack(t), album: t.album ? demo.album(t.album.uri) : null, source: "demo", notes: [] };
+  },
+
+  /** Sample recommendations: the demo songs the request doesn't rule out. */
+  recommend(r: RecommendRequest): Recommendations {
+    const never = new Set([...r.seeds, ...r.avoid].map((t) => t.uri).concat(r.disliked));
+    const songs = MOCK_TRACKS.filter((t) => !never.has(t.uri)).slice(0, r.limit).map((t) => ({ track: rowFromTrack(t), reason: `Similar to ${t.artists[0]?.name ?? "your music"}`, isNew: true }));
+    return { songs, notes: [] };
   },
 
   search(text: string): SearchResults {

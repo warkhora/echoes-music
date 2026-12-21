@@ -9,7 +9,17 @@
 # existing release, for example to add the Mac build later. The Mac runner can be
 # Apple silicon (macos-latest) or Intel (macos-15-intel); both make a universal .dmg.
 #
-# No repository secrets are needed: the Firebase web config is built in
+# Updates inside the app: when src-tauri/tauri.conf.json has a public key
+# (plugins.updater.pubkey), every installer is signed and latest.json is added,
+# which installed copies look at. That needs two repository secrets:
+#   TAURI_SIGNING_PRIVATE_KEY           the private key (the whole file's text)
+#   TAURI_SIGNING_PRIVATE_KEY_PASSWORD  its password
+# Without a public key, releases are built as before, without updates.
+#
+# Release notes come from release-notes/<version>.md, for GitHub, the website and
+# the app's update window.
+#
+# Nothing else is needed: the Firebase web config is built in
 # (src/lib/firebaseConfig.ts), and GITHUB_TOKEN is provided by Actions.
 name: Release
 
@@ -51,6 +61,7 @@ jobs:
       release_id: ${{ steps.release.outputs.id }}
       was_draft: ${{ steps.release.outputs.draft }}
       matrix: ${{ steps.matrix.outputs.matrix }}
+      updater: ${{ steps.updater.outputs.on }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -64,6 +75,22 @@ jobs:
             exit 1
           fi
 
+      - name: Check the update signing key
+        id: updater
+        env:
+          PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        run: |
+          public=$(node -p "require('./src-tauri/tauri.conf.json').plugins?.updater?.pubkey ?? ''")
+          if [ -z "$public" ]; then
+            echo "::notice::No public key in tauri.conf.json: building without updates inside the app."
+            echo "on=false" >> "$GITHUB_OUTPUT"
+          elif [ -z "$PRIVATE_KEY" ]; then
+            echo "::error::tauri.conf.json has an update public key, but the repository secret TAURI_SIGNING_PRIVATE_KEY is missing."
+            exit 1
+          else
+            echo "on=true" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Create (or reuse) the draft release
         id: release
         env:
@@ -74,7 +101,10 @@ jobs:
           if [ -n "$found" ]; then
             id=${found% *}; draft=${found#* }
           else
-            id=$(gh api "repos/${{ github.repository }}/releases" -X POST \
+            notes="release-notes/${TAG#v}.md"
+            body=()
+            if [ -f "$notes" ]; then body=(-F "body=@$notes"); fi
+            id=$(gh api "repos/${{ github.repository }}/releases" -X POST "${body[@]}" \
                    -f tag_name="$TAG" -f name="Echoes Music ${TAG#v}" \
                    -F draft=true -F generate_release_notes=true --jq .id)
             draft=true
@@ -135,23 +165,54 @@ jobs:
         uses: tauri-apps/tauri-action@v1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
           releaseId: ${{ needs.create-release.outputs.release_id }}
           tagName: ${{ env.TAG }}
           releaseDraft: true
-          args: ${{ matrix.args }}
+          args: ${{ matrix.args }} ${{ needs.create-release.outputs.updater == 'true' && '--config src-tauri/tauri.updater.conf.json' || '' }}
+          # latest.json is written once, below, instead of by three jobs at the same time.
+          uploadUpdaterJson: false
+          uploadUpdaterSignatures: true
           retryAttempts: 1
 
   publish-release:
     name: Publish release
     needs: [create-release, build]
-    # A release that's already public stays as it is (and isn't marked latest again).
-    if: needs.create-release.outputs.was_draft == 'true'
     runs-on: ubuntu-latest
+    env:
+      RELEASE: repos/${{ github.repository }}/releases/${{ needs.create-release.outputs.release_id }}
     steps:
-      - name: Publish the draft
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ env.TAG }}
+
+      - name: Add latest.json for updates inside the app
+        if: needs.create-release.outputs.updater == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh api "repos/${{ github.repository }}/releases/${{ needs.create-release.outputs.release_id }}" \
+          mkdir -p "$RUNNER_TEMP/sigs"
+          cd "$RUNNER_TEMP"
+          gh api "$RELEASE/assets" --paginate --jq '.[] | [.id, .name] | @tsv' > assets.tsv
+          while IFS=$'\t' read -r id name; do
+            case "$name" in
+              *.sig) gh api "repos/$GITHUB_REPOSITORY/releases/assets/$id" -H "Accept: application/octet-stream" > "sigs/$name" ;;
+            esac
+          done < assets.tsv
+          cut -f2 assets.tsv | jq -R . | jq -s . > assets.json
+          node "$GITHUB_WORKSPACE/scripts/latest-json.mjs" "$GITHUB_REPOSITORY" "$TAG" sigs "$GITHUB_WORKSPACE/release-notes/${TAG#v}.md" assets.json > latest.json
+          old=$(awk -F'\t' '$2 == "latest.json" { print $1 }' assets.tsv)
+          if [ -n "$old" ]; then gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/assets/$old"; fi
+          gh api -X POST "https://uploads.github.com/$RELEASE/assets?name=latest.json" \
+            -H "Content-Type: application/json" --input latest.json --jq .name
+
+      # A release that's already public stays as it is (and isn't marked latest again).
+      - name: Publish the draft
+        if: needs.create-release.outputs.was_draft == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh api "$RELEASE" \
             -X PATCH -F draft=false -f make_latest=true

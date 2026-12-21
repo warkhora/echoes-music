@@ -10,7 +10,7 @@
 import { useEffect, useRef, useSyncExternalStore } from "react";
 import { collection, doc, onSnapshot, setDoc } from "firebase/firestore";
 import { db } from "../lib/firebase";
-import { usePlaylists } from "../pages/CollectionPages";
+import { usePlaylists } from "../providers/metadata/usePlaylists";
 import { LIKED_SONGS_URI, type PlaylistSummary } from "../providers/metadata/types";
 import type { PlaylistVisibility } from "../library/LibraryProvider";
 

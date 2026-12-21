@@ -1,6 +1,7 @@
 // Settings: your profile and account (log out any time), Appearance, lyrics,
 // playback and Soloist, the Spotify Web API connection (optional, for
 // playlists and full album/artist pages), artist info and covers.
+import { updater, useUpdate } from "../updates/updater";
 import { useEffect, useState } from "react";
 import { getVersion } from "@tauri-apps/api/app";
 import { invalidateMetadata, metadata } from "../providers/metadata";
@@ -201,6 +202,13 @@ function BioSetting() {
           <small className="muted">Plays Apple Music's motion artwork when an album has it (searches the iTunes catalog with the artist and album name). Results are cached on this PC.</small>
         </span>
       </label>
+      <label className="toggle-row sq">
+        <input type="checkbox" checked={s.recommendationLookups} onChange={(e) => change({ recommendationLookups: e.currentTarget.checked })} />
+        <span>
+          <strong>Look up new music for recommendations</strong>
+          <small className="muted">Finds similar artists, tempo and genres on deezer.com and musicbrainz.org (artist names and song titles are sent, nothing else). Off: recommendations only come from your own library.</small>
+        </span>
+      </label>
     </>
   );
 }
@@ -229,6 +237,19 @@ function SoloistStatus({ onManage }: { onManage: () => void }) {
         your Echoes account: another account on this PC never sees them.
       </p>
     </div>
+  );
+}
+
+function AutoplaySetting() {
+  const { autoplay, setAutoplay } = usePlayer();
+  return (
+    <label className="toggle-row sq">
+      <input type="checkbox" checked={autoplay} onChange={(e) => setAutoplay(e.currentTarget.checked)} />
+      <span>
+        <strong>Keep playing when the music runs out</strong>
+        <small className="muted">Echoes picks songs that fit what you played, by artist, genre and tempo. Never a song from that playlist, your queue or your recent plays.</small>
+      </span>
+    </label>
   );
 }
 
@@ -320,10 +341,25 @@ function AccountSettings() {
 function AboutSettings() {
   const [version, setVersion] = useState<string | null>(null);
   useEffect(() => void getVersion().then(setVersion).catch(() => {}), []);
+  const update = useUpdate();
+  const [checking, setChecking] = useState(false);
+  const [said, setSaid] = useState("");
+  const working = !!update && ["downloading", "waiting", "installing"].includes(update.phase);
+  const offer = update?.phase === "available";
+  const check = async () => {
+    // Builds that can't update themselves open the download page.
+    if (!update || update.phase === "off") return void soloist.open("releases");
+    setChecking(true);
+    setSaid(await updater.check().then((s) => (s.phase === "current" ? "You have the newest version." : ""), (e) => String(e)));
+    setChecking(false);
+  };
   return (
     <div className="row-gap about-row">
       <span className="muted">Echoes Music{version ? ` ${version}` : ""}</span>
-      <button className="btn btn-ghost btn-small sq" onClick={() => void soloist.open("releases")}>Check for updates</button>
+      <button className="btn btn-ghost btn-small sq" disabled={checking || working} onClick={() => void check()}>{checking ? "Checking…" : "Check for updates"}</button>
+      {offer && <button className="btn btn-small sq" onClick={() => void updater.install().catch(() => {})}>Update to {update.version}</button>}
+      {said && !offer && <span className="muted small" role="status">{said}</span>}
+      {offer && update.installAt && <span className="muted small">Installs by itself after {new Date(update.installAt).toLocaleString("en-GB", { weekday: "long", hour: "2-digit", minute: "2-digit" })}.</span>}
     </div>
   );
 }
@@ -348,6 +384,7 @@ export function SettingsPage({ onOpenSoloist, onRunSetup }: { onOpenSoloist: () 
       <section>
         <h2 className="section-title">Playback &amp; Soloist</h2>
         <SoloistStatus onManage={onOpenSoloist} />
+        <AutoplaySetting />
         <PlaybackSettings />
       </section>
       {inTauri ? (
@@ -357,7 +394,7 @@ export function SettingsPage({ onOpenSoloist, onRunSetup }: { onOpenSoloist: () 
             <SpotifyConnect />
           </section>
           <section>
-            <h2 className="section-title">Artist info &amp; covers</h2>
+            <h2 className="section-title">Music information</h2>
             <BioSetting />
           </section>
           <section>

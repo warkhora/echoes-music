@@ -144,6 +144,8 @@ export interface MetadataSettings {
   wikipediaBios: boolean;
   /** Look up animated covers on Apple Music. */
   animatedCovers: boolean;
+  /** Look up similar artists, tempo and genres on Deezer and MusicBrainz. */
+  recommendationLookups: boolean;
 }
 
 export interface LyricLine {
@@ -199,6 +201,26 @@ export interface Listening {
 export interface Picks {
   tracks: TrackRow[];
   albums: AlbumSummary[];
+}
+
+/** What the recommendation engine works from (src-tauri/…/metadata/recommend). */
+export interface RecommendRequest {
+  /** The active playlist: none of its songs are recommended. */
+  contextUri: string | null;
+  /** For Home: what plays now, left out without deciding the taste. */
+  playingUri: string | null;
+  seeds: TrackRow[];
+  avoid: TrackRow[];
+  recent: string[];
+  library: TrackRow[];
+  favorites: TrackRow[];
+  disliked: string[];
+  limit: number;
+}
+
+export interface Recommendations {
+  songs: { track: TrackRow; reason: string; isNew: boolean }[];
+  notes: string[];
 }
 
 export const LIKED_SONGS_URI = "spotify:collection:tracks";

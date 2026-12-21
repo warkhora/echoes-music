@@ -148,13 +148,18 @@ interface LibraryValue {
   toggleDislike: (track: SavedTrack) => void;
   favorites: SavedTrack[];
   dislikedCount: number;
+  /** Links of the songs you disliked. */
+  disliked: string[];
   playlists: EchoesPlaylist[];
   playlist: (id: string) => EchoesPlaylist | null;
   createPlaylist: (init: { name: string; description?: string; cover?: string | null; tracks?: SavedTrack[]; visibility?: PlaylistVisibility }) => string;
   updatePlaylist: (id: string, patch: Partial<Pick<EchoesPlaylist, "name" | "description" | "cover" | "visibility">>) => void;
   deletePlaylist: (id: string) => void;
-  /** Adds songs not already in the playlist; returns how many were added. */
-  addToPlaylist: (id: string, tracks: SavedTrack[]) => number;
+  /**
+   * Adds songs not already in one of your own playlists, Public or Private.
+   * Returns how many were added, "full", or "not-yours" when this library has no such playlist.
+   */
+  addToPlaylist: (id: string, tracks: SavedTrack[]) => number | "full" | "not-yours";
   removeFromPlaylist: (id: string, index: number) => void;
   recent: string[];
   noteRecent: (uri: string) => void;
@@ -343,6 +348,7 @@ export function LibraryProvider({ uid, children }: { uid: string | null; childre
       update((d) => ({ ...d, prefs: { ...d.prefs, [track.uri]: entry } }));
       push("trackPrefs", track.uri, entry);
     };
+    const disliked = Object.entries(data.prefs).filter(([, p]) => p.pref === "dislike").map(([uri]) => uri);
     const playlists = Object.values(data.playlists)
       .filter((p) => !p.deleted)
       .sort((a, b) => a.createdAt - b.createdAt);
@@ -363,7 +369,8 @@ export function LibraryProvider({ uid, children }: { uid: string | null; childre
         .filter((p) => p.pref === "favorite")
         .sort((a, b) => b.updatedAt - a.updatedAt)
         .map((p) => p.track),
-      dislikedCount: Object.values(data.prefs).filter((p) => p.pref === "dislike").length,
+      dislikedCount: disliked.length,
+      disliked,
       playlists,
       playlist: (id) => {
         const p = data.playlists[id];
@@ -394,11 +401,12 @@ export function LibraryProvider({ uid, children }: { uid: string | null; childre
       },
       addToPlaylist: (id, tracks) => {
         const p = get(id);
-        if (!p) return 0;
+        if (!p) return "not-yours";
         const have = new Set(p.tracks.map((t) => t.uri));
         const fresh = tracks.filter((t) => !have.has(t.uri) && (have.add(t.uri), true));
         const room = MAX_PLAYLIST_TRACKS - p.tracks.length;
         const added = fresh.slice(0, Math.max(0, room));
+        if (fresh.length && !added.length) return "full";
         if (added.length) savePlaylist({ ...p, tracks: [...p.tracks, ...added], updatedAt: Date.now() });
         return added.length;
       },

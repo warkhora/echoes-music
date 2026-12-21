@@ -22,6 +22,7 @@ pub mod model;
 pub mod motion;
 pub mod observed;
 pub mod picks;
+pub mod recommend;
 pub mod releases;
 pub mod spotify_web;
 pub mod wikipedia;
@@ -74,11 +75,14 @@ pub struct MetadataSettings {
     pub wikipedia_bios: bool,
     /// Look up animated album covers on Apple Music (sends artist and album names to apple.com).
     pub animated_covers: bool,
+    /// Look up similar artists, tempo and genres for recommendations (sends artist
+    /// names and song titles to deezer.com and musicbrainz.org).
+    pub recommendation_lookups: bool,
 }
 
 impl Default for MetadataSettings {
     fn default() -> Self {
-        Self { wikipedia_bios: true, animated_covers: true }
+        Self { wikipedia_bios: true, animated_covers: true, recommendation_lookups: true }
     }
 }
 
@@ -105,6 +109,7 @@ pub struct MetadataService {
     cache: Cache,
     web: SpotifyWeb,
     kworb: kworb::Kworb,
+    lookup: recommend::lookup::Lookup,
     observed: Arc<Mutex<History>>,
     last_save: Mutex<(Instant, u64)>,
     /// Keys being refreshed in the background (so each is fetched once).
@@ -163,6 +168,7 @@ impl MetadataService {
         Self {
             web: SpotifyWeb::new(app.clone(), http.clone()),
             kworb: kworb::Kworb::new(http.clone(), cache_dir.clone()),
+            lookup: recommend::lookup::Lookup::new(http.clone()),
             cache: Cache::new(cache_dir),
             http,
             observed: Arc::new(Mutex::new(History::default())),
@@ -963,6 +969,38 @@ pub async fn spotify_web_liked_contains(svc: Svc<'_>, uris: Vec<String>) -> Resu
 pub async fn spotify_web_set_liked(svc: Svc<'_>, uri: String, liked: bool) -> Result<(), String> {
     svc.web.set_liked(&uri, liked).await?;
     svc.refresh_in_background("web:liked");
+    Ok(())
+}
+
+fn own_playlist_id(uri: &str) -> Result<&str, String> {
+    split_uri(uri).filter(|(k, _)| *k == "playlist").map(|(_, id)| id).ok_or_else(|| "Not a playlist link.".into())
+}
+
+/// Adds songs that aren't in it yet to one of the user's own Spotify playlists; returns how many.
+#[tauri::command]
+pub async fn spotify_web_playlist_add(svc: Svc<'_>, uri: String, uris: Vec<String>) -> Result<usize, String> {
+    let id = own_playlist_id(&uri)?;
+    let tail = format!("web:playlist:{id}");
+    let page: PlaylistPage = svc.web_page(&tail, TTL_LIBRARY).await?;
+    let mut have: HashSet<String> = page.tracks.into_iter().map(|t| t.uri).collect();
+    let fresh: Vec<String> = uris.into_iter().filter(|u| split_uri(u).is_some_and(|(k, _)| k == "track") && have.insert(u.clone())).collect();
+    if fresh.is_empty() {
+        return Ok(0);
+    }
+    svc.web.playlist_add(id, &fresh).await?;
+    svc.refresh_in_background(&tail);
+    svc.refresh_in_background("web:playlists");
+    Ok(fresh.len())
+}
+
+/// Removes a song from one of the user's own Spotify playlists.
+#[tauri::command]
+pub async fn spotify_web_playlist_remove(svc: Svc<'_>, uri: String, track: String) -> Result<(), String> {
+    let id = own_playlist_id(&uri)?;
+    split_uri(&track).filter(|(k, _)| *k == "track").ok_or("Not a song link.")?;
+    svc.web.playlist_remove(id, &track).await?;
+    svc.refresh_in_background(&format!("web:playlist:{id}"));
+    svc.refresh_in_background("web:playlists");
     Ok(())
 }
 

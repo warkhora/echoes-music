@@ -2,7 +2,7 @@
 //! the app's cache folder. Entries carry the time they were stored; callers
 //! pick how old is still fresh. Stale entries are kept as an offline fallback.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -20,6 +20,8 @@ struct Entry {
 pub struct Cache {
     dir: Option<PathBuf>,
     mem: Mutex<HashMap<String, Entry>>,
+    /// Keys known not to be on disk (recommendations ask about thousands).
+    missing: Mutex<HashSet<String>>,
 }
 
 pub enum Hit<T> {
@@ -43,7 +45,7 @@ impl Cache {
         if let Some(d) = &dir {
             let _ = std::fs::create_dir_all(d);
         }
-        Self { dir, mem: Mutex::new(HashMap::new()) }
+        Self { dir, mem: Mutex::default(), missing: Mutex::default() }
     }
 
     fn path(&self, key: &str) -> Option<PathBuf> {
@@ -54,7 +56,13 @@ impl Cache {
         if let Some(e) = self.mem.lock().unwrap().get(key) {
             return Some(e.clone());
         }
-        let text = std::fs::read_to_string(self.path(key)?).ok()?;
+        if self.missing.lock().unwrap().contains(key) {
+            return None;
+        }
+        let Ok(text) = std::fs::read_to_string(self.path(key)?) else {
+            self.missing.lock().unwrap().insert(key.to_string());
+            return None;
+        };
         let entry: Entry = serde_json::from_str(&text).ok()?;
         self.mem.lock().unwrap().insert(key.to_string(), entry.clone());
         Some(entry)
@@ -77,6 +85,7 @@ impl Cache {
             let _ = std::fs::write(path, text);
         }
         self.mem.lock().unwrap().insert(key.to_string(), entry);
+        self.missing.lock().unwrap().remove(key);
     }
 
     /// Drops every entry whose key starts with `prefix` (e.g. one account's
@@ -100,6 +109,7 @@ impl Cache {
     /// Forgets the memory copy (the disk copy stays).
     pub fn forget_memory(&self) {
         self.mem.lock().unwrap().clear();
+        self.missing.lock().unwrap().clear();
     }
 }
 

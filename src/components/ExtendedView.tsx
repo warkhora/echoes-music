@@ -3,6 +3,7 @@
 // lyrics frame, and the artist (biography, monthly listeners, genres).
 // Below: the artist's albums, EPs and singles.
 import { useState } from "react";
+import { Visualizer } from "../visualizer/Visualizer";
 import { usePlayer } from "../player/PlayerProvider";
 import { useNav } from "../nav/Navigation";
 import { listenersText, listenersTitle, releaseGroups, useArtist, useMonthlyListeners } from "../pages/ArtistPage";
@@ -12,10 +13,11 @@ import { ArtistLinks, EntityLink } from "./Links";
 import { LyricsView } from "./Lyrics";
 import { MotionCover } from "./MotionCover";
 import { FavoriteButton, TrackMenu } from "./TrackActions";
-import { ChevronRightIcon, CollapseIcon } from "./icons";
+import { ChevronRightIcon, CollapseIcon, EchoIcon } from "./icons";
 import type { AlbumSummary } from "../providers/metadata/types";
 
 const BIO_CHARS = 520;
+const VISUALIZER_KEY = "echoes.visualizer";
 
 function ReleaseRow({ title, list }: { title: string; list: AlbumSummary[] }) {
   if (!list.length) return null;
@@ -28,7 +30,12 @@ function ReleaseRow({ title, list }: { title: string; list: AlbumSummary[] }) {
 }
 
 export function ExtendedView({ onClose }: { onClose: () => void }) {
-  const { snapshot, mode } = usePlayer();
+  const { snapshot, mode, isPlaying } = usePlayer();
+  const [visualizer, setVisualizer] = useState(() => localStorage.getItem(VISUALIZER_KEY) === "true");
+  const toggleVisualizer = () => {
+    setVisualizer(!visualizer);
+    localStorage.setItem(VISUALIZER_KEY, String(!visualizer));
+  };
   const nav = useNav();
   const t = snapshot.track;
   const artist = t?.artists[0] ?? null;
@@ -49,11 +56,25 @@ export function ExtendedView({ onClose }: { onClose: () => void }) {
         <span className="np-context" title={snapshot.context?.name}>
           {snapshot.context?.name ? <>Playing from <EntityLink uri={snapshot.context.uri} title={snapshot.context.name}>{snapshot.context.name}</EntityLink></> : "Now Playing"}
         </span>
-        <button className="icon-btn sq" onClick={onClose} aria-label="Close extended view" title="Close extended view">
-          <CollapseIcon size={18} />
-        </button>
+        <span className="ext-head-actions">
+          <button className={`icon-btn sq ${visualizer ? "on" : ""}`} onClick={toggleVisualizer} aria-pressed={visualizer} aria-label="Visualizer" title={visualizer ? "Hide the visualizer" : "Show the visualizer"}>
+            <EchoIcon size={19} />
+          </button>
+          <button className="icon-btn sq" onClick={onClose} aria-label="Close extended view" title="Close extended view">
+            <CollapseIcon size={18} />
+          </button>
+        </span>
       </header>
 
+      {visualizer ? (
+        <>
+          <Visualizer playing={isPlaying} live={mode === "live"} />
+          <div className="viz-song">
+            <h1>{t ? <EntityLink uri={t.uri} title={t.title}>{t.title}</EntityLink> : "Nothing playing"}</h1>
+            <p><ArtistLinks artists={t?.artists} fallback={mode === "live" ? "Press play to resume." : "—"} /></p>
+          </div>
+        </>
+      ) : (
       <div className="ext-scroll">
         <div className="ext-top">
           <div className="ext-now">
@@ -109,6 +130,7 @@ export function ExtendedView({ onClose }: { onClose: () => void }) {
         )}
         {!t && <p className="muted ext-empty">Play something to fill this view.</p>}
       </div>
+      )}
     </section>
   );
 }

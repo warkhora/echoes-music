@@ -6,7 +6,7 @@ import { listen } from "@tauri-apps/api/event";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { inTauri } from "../playback/soloist";
 import { demo } from "./demo";
-import type { AlbumPage, ArtistPage, Listening, Lyrics, MonthlyListeners, LyricsQuery, MetadataSettings, Picks, PlaylistPage, PlaylistsResult, ProfileStats, SearchResults, TrackPage, WebStatus } from "./types";
+import type { AlbumPage, ArtistPage, Listening, Lyrics, MonthlyListeners, LyricsQuery, MetadataSettings, Picks, PlaylistPage, PlaylistsResult, ProfileStats, Recommendations, RecommendRequest, SearchResults, TrackPage, WebStatus } from "./types";
 
 const isDemo = (uri: string) => uri.startsWith("mock:");
 const FRESH_MS = 2 * 60_000;
@@ -40,6 +40,8 @@ export const metadata = {
     inTauri ? invoke<ProfileStats>("metadata_profile_stats") : Promise.resolve({ totalPlays: 0, tracksPlayed: 0, listeningMs: 0, streakDays: 0, playsToday: 0, topTracks: [], topArtists: [] }),
   listening: (): Promise<Listening> => (inTauri ? invoke<Listening>("metadata_listening") : Promise.resolve(demo.listening())),
   picks: (demoMode: boolean): Promise<Picks> => (demoMode ? Promise.resolve(demo.picks()) : call("metadata_picks")),
+  /** Echoes' own recommendations, never with a song from the active playlist or queue. */
+  recommend: (request: RecommendRequest, demoMode: boolean): Promise<Recommendations> => (demoMode ? Promise.resolve(demo.recommend(request)) : call("recommend_songs", { request })),
   /** Songs, artists, albums and EPs from all of Spotify; `offset` > 0 asks for more songs only. */
   search: (text: string, offset = 0): Promise<SearchResults> =>
     inTauri ? invoke<SearchResults>("metadata_search", { text, offset }) : Promise.resolve(demo.search(text)),
@@ -57,6 +59,9 @@ export const metadata = {
   likedContains: (uris: string[]): Promise<boolean[]> => (inTauri ? invoke<boolean[]>("spotify_web_liked_contains", { uris }) : Promise.resolve([])),
   /** Likes or unlikes a song on Spotify. */
   setLiked: (uri: string, liked: boolean): Promise<void> => invoke<void>("spotify_web_set_liked", { uri, liked }),
+  /** Adds songs to one of your own Spotify playlists; resolves to how many were new. */
+  addToSpotifyPlaylist: (uri: string, uris: string[]): Promise<number> => call<number>("spotify_web_playlist_add", { uri, uris }),
+  removeFromSpotifyPlaylist: (uri: string, track: string): Promise<void> => call<void>("spotify_web_playlist_remove", { uri, track }),
   webRefreshStatus: () => call<WebStatus>("spotify_web_refresh_status"),
   webSetClientId: (clientId: string) => call<WebStatus>("spotify_web_set_client_id", { clientId }),
   webUseBuiltIn: () => call<WebStatus>("spotify_web_use_builtin"),

@@ -33,10 +33,16 @@ pub const PARTIAL_PREFIX: &str = "Partly loaded: ";
 const API: &str = "https://api.spotify.com/v1";
 const AUTHORIZE: &str = "https://accounts.spotify.com/authorize";
 const TOKEN: &str = "https://accounts.spotify.com/api/token";
-/// `user-library-modify` lets the heart button save and remove Liked Songs.
-const SCOPES: &str = "playlist-read-private playlist-read-collaborative user-library-read user-library-modify";
+/// `user-library-modify` lets the heart button save and remove Liked Songs;
+/// `playlist-modify-*` lets "Add to playlist" change the user's own playlists.
+const SCOPES: &str = "playlist-read-private playlist-read-collaborative playlist-modify-private playlist-modify-public user-library-read user-library-modify";
 /// Spotify answers 403 to a library change when the sign-in predates that scope.
 const NEEDS_RECONNECT: &str = "To sync likes with Spotify, reconnect Spotify in Settings (Echoes now asks to manage your Liked Songs).";
+/// The same, for playlist changes.
+const NEEDS_RECONNECT_PLAYLISTS: &str = "To change your Spotify playlists, reconnect Spotify in Settings (Echoes now asks to edit your playlists).";
+pub const NOT_YOUR_PLAYLIST: &str = "Only a playlist's owner can change it.";
+/// Songs per add request (Spotify's limit).
+const ADD_PAGE: usize = 100;
 /// Register exactly this in the Spotify dashboard. (For PKCE, Spotify accepts
 /// any loopback port with this path, so a busy port falls back to a random one.)
 pub const REDIRECT_PORT: u16 = 43821;
@@ -433,21 +439,20 @@ impl SpotifyWeb {
 
     /// GET a Web API path, refreshing the token once on 401 and waiting once on 429.
     pub async fn get(&self, path: &str, query: &[(&str, String)]) -> Result<Value, String> {
-        self.request(reqwest::Method::GET, path, query).await
+        self.request(reqwest::Method::GET, path, query, None).await
     }
 
     /// Any Web API call. An empty answer (PUT/DELETE) is `Value::Null`.
-    async fn request(&self, method: reqwest::Method, path: &str, query: &[(&str, String)]) -> Result<Value, String> {
+    async fn request(&self, method: reqwest::Method, path: &str, query: &[(&str, String)], body: Option<&Value>) -> Result<Value, String> {
         let mut refreshed = false;
         let mut waited = false;
         loop {
             let token = self.access_token(false).await?;
-            let resp = self
-                .http
-                .request(method.clone(), format!("{API}{path}"))
-                .bearer_auth(&token)
-                .query(query)
-                .header(reqwest::header::CONTENT_LENGTH, "0")
+            let req = self.http.request(method.clone(), format!("{API}{path}")).bearer_auth(&token).query(query);
+            let resp = match body {
+                Some(b) => req.json(b),
+                None => req.header(reqwest::header::CONTENT_LENGTH, "0"),
+            }
                 .send()
                 .await
                 .map_err(|e| format!("Couldn't reach Spotify: {e}"))?;
@@ -594,11 +599,51 @@ impl SpotifyWeb {
             return Err("Only Spotify songs can be liked on Spotify.".into());
         }
         let method = if liked { reqwest::Method::PUT } else { reqwest::Method::DELETE };
-        match self.request(method, "/me/library", &[("uris", uri.to_string())]).await {
+        match self.request(method, "/me/library", &[("uris", uri.to_string())], None).await {
             Ok(_) => Ok(()),
             Err(e) if e == FORBIDDEN => Err(NEEDS_RECONNECT.into()),
             Err(e) => Err(e),
         }
+    }
+
+    /// Asks Spotify who owns the playlist, right before changing it. Anything
+    /// but a clear "it's yours" is a no (collaborative playlists too).
+    async fn ensure_mine(&self, id: &str) -> Result<(), String> {
+        let me = self.user_id().await.ok_or("Couldn't check whose playlist this is. Try again.")?;
+        let meta = self.get(&format!("/playlists/{id}"), &[("fields", "uri,name,owner(id)".into())]).await?;
+        if owned_by(&meta, &me) { Ok(()) } else { Err(NOT_YOUR_PLAYLIST.into()) }
+    }
+
+    /// Adds songs to the end of one of the user's own playlists.
+    pub async fn playlist_add(&self, id: &str, uris: &[String]) -> Result<(), String> {
+        self.ensure_mine(id).await?;
+        for page in uris.chunks(ADD_PAGE) {
+            self.change_playlist(reqwest::Method::POST, id, serde_json::json!({ "uris": page })).await?;
+        }
+        Ok(())
+    }
+
+    /// Removes a song from one of the user's own playlists.
+    pub async fn playlist_remove(&self, id: &str, uri: &str) -> Result<(), String> {
+        self.ensure_mine(id).await?;
+        self.change_playlist(reqwest::Method::DELETE, id, serde_json::json!({ "items": [{ "uri": uri }] })).await
+    }
+
+    async fn change_playlist(&self, method: reqwest::Method, id: &str, body: Value) -> Result<(), String> {
+        match self.request(method, &format!("/playlists/{id}/items"), &[], Some(&body)).await {
+            Ok(_) => Ok(()),
+            // The playlist is theirs (checked above), so it's the permission that's missing.
+            Err(e) if e == FORBIDDEN => Err(NEEDS_RECONNECT_PLAYLISTS.into()),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// The song on Spotify with this title and artist, for songs known from elsewhere.
+    pub async fn find_tracks(&self, title: &str, artist: &str) -> Result<Vec<TrackRow>, String> {
+        let clean = |s: &str| s.replace('"', "");
+        let q: String = format!("track:\"{}\" artist:\"{}\"", clean(title), clean(artist)).chars().take(SEARCH_MAX_CHARS).collect();
+        let found = self.get("/search", &[("q", q), ("type", "track".into()), ("limit", "5".into())]).await?;
+        Ok(found["tracks"]["items"].as_array().map(|a| a.iter().filter_map(|t| track_row(t, None)).collect()).unwrap_or_default())
     }
 
     pub async fn liked_songs(&self) -> Result<PlaylistPage, String> {
@@ -845,6 +890,11 @@ pub fn playlist_summary(v: &Value, me: Option<&str>) -> Option<PlaylistSummary> 
     })
 }
 
+/// Whether `me` owns the playlist (an answer without an owner is a no).
+fn owned_by(playlist: &Value, me: &str) -> bool {
+    !me.is_empty() && playlist["owner"]["id"].as_str() == Some(me)
+}
+
 fn artist_summary(v: &Value) -> Option<ArtistSummary> {
     Some(ArtistSummary { uri: v["uri"].as_str()?.to_string(), name: v["name"].as_str().unwrap_or("").to_string(), image: best_image(&v["images"]) })
 }
@@ -976,6 +1026,14 @@ mod tests {
         // An unknown user or a missing `public` never counts as yours or public.
         let s = playlist_summary(&json!({"uri":"spotify:playlist:p","name":"Mix","public":null}), None).unwrap();
         assert!(!s.mine && s.is_public.is_none());
+    }
+
+    #[test]
+    fn only_the_owner_may_change_a_playlist() {
+        assert!(owned_by(&json!({"owner":{"id":"me"}}), "me"));
+        assert!(!owned_by(&json!({"owner":{"id":"someone"},"collaborative":true}), "me"));
+        assert!(!owned_by(&json!({}), "me"));
+        assert!(!owned_by(&json!({"owner":{"id":""}}), ""));
     }
 
     #[test]

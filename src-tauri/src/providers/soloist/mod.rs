@@ -174,6 +174,11 @@ impl SoloistService {
         self.reset(Phase::Stopped, None);
     }
 
+    /// The Soloist process, when Echoes started it.
+    pub fn pid(&self) -> Option<u32> {
+        self.inner.lock().unwrap().child_pid
+    }
+
     /// Synchronous kill for app shutdown.
     pub fn shutdown(&self) {
         let pid = {

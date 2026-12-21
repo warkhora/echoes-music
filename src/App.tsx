@@ -27,6 +27,7 @@ import { LibraryProvider, playlistIdOf } from "./library/LibraryProvider";
 import { useIdentity } from "./library/identity";
 import { EchoesPlaylistPage, FavoritesPage, ProfilePage } from "./pages/LibraryPages";
 import { LOCAL_MODE_KEY, SetupWizard, resetSetup, setupDone } from "./onboarding/SetupWizard";
+import { UpdatePopup } from "./updates/UpdatePopup";
 import "./styles.css";
 
 const PANEL_KEY = "echoes.nowPlayingOpen";
@@ -250,6 +251,7 @@ function Gate() {
         <ThemeController />
         {screen}
         <LegacyConnectionPrompt account={account} />
+        <UpdatePopup />
       </PlayerProvider>
     </LibraryProvider>
   );

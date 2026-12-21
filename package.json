@@ -12,6 +12,9 @@
     "deploy:rules": "firebase deploy --only firestore:rules --project roywegian",
     "test:fade": "node --test tests/fade.test.ts",
     "test:smart": "node --test tests/smart.test.ts",
+    "test:autoplay": "node --test tests/autoplay.test.ts",
+    "test:visualizer": "node --test tests/visualizer.test.ts",
+    "test:updates": "node --test tests/updates.test.ts tests/release.test.mjs",
     "test:lyrics": "node --test tests/lyrics.test.ts"
   },
   "dependencies": {
@@ -21,13 +24,15 @@
     "firebase": "^13.5.1",
     "hls.js": "^1.7.5",
     "react": "^19.1.0",
-    "react-dom": "^19.1.0"
+    "react-dom": "^19.1.0",
+    "three": "^0.188.0"
   },
   "devDependencies": {
     "@firebase/rules-unit-testing": "^6.0.0",
     "@tauri-apps/cli": "^2",
     "@types/react": "^19.1.8",
     "@types/react-dom": "^19.1.6",
+    "@types/three": "^0.188.0",
     "@vitejs/plugin-react": "^6.0.2",
     "typescript": "~6.0.3",
     "vite": "^8.0.16"

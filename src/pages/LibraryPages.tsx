@@ -12,6 +12,7 @@ import { useIdentity } from "../library/identity";
 import { metadata, useMetadata } from "../providers/metadata";
 import { CloseIcon, EditIcon, HeartIcon, ImageIcon, TrashIcon } from "../components/icons";
 import { EntityLink } from "../components/Links";
+import { RecommendedForPlaylist } from "../components/Recommended";
 import { EchoesPlaylistVisibility, VisibilityToggle } from "../components/VisibilityToggle";
 import { PlayButton, PlaylistArt, SmartShuffleButton, TrackTable, formatCount, formatDuration } from "./common";
 
@@ -234,6 +235,7 @@ export function EchoesPlaylistPage({ id }: { id: string }) {
       <EchoesPlaylistVisibility p={p} />
       <TrackTable rows={rows} onPlay={(i) => playList(rows, i, ctx)} onRemove={(i) => lib.removeFromPlaylist(p.id, i)} showPlays={false}
         emptyText="Add songs with the ••• menu on any song: Add to playlist." />
+      {rows.length > 0 && <RecommendedForPlaylist uri={ctx.uri} name={p.name} rows={rows} mine />}
       {editing && <PlaylistEditor playlist={p} onClose={() => setEditing(false)} />}
       {deleting && <ConfirmDelete p={p} onClose={() => setDeleting(false)} onDeleted={() => navigate({ name: "playlists" })} />}
     </div>

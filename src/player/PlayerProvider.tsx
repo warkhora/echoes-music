@@ -6,12 +6,16 @@ import { FadeController } from "./fade";
 import { MOCK_TRACKS, MockPlayer, type MockPlaylist } from "../providers/playback/mock";
 import type { TrackRow } from "../providers/metadata/types";
 import { uriKind } from "../providers/metadata/types";
+import { rowFromTrack } from "../providers/metadata/demo";
 import { inTauri, soloist, soloistBackend } from "../providers/playback/soloist";
 
 /** Rust's PLAY_LIST_QUEUE_MAX: songs queued after the first by `playList`. */
 const PLAY_QUEUE_FIRST = 20;
 import type { ConnectionInfo, PlaybackBackend, PlaybackCommand, PlaybackSnapshot, RepeatMode } from "../providers/playback/types";
 import { smartOrder, smartWeight, useLibrary } from "../library/LibraryProvider";
+import { autoplayPlan, without } from "../library/autoplay";
+import { buildRequest, neverNow } from "../library/recommend";
+import { metadata } from "../providers/metadata";
 
 export type PlayerMode = "live" | "mock";
 /** off → Spotify's shuffle → Echoes Smart Shuffle → off. */
@@ -46,6 +50,11 @@ interface PlayerContextValue {
   skipTo: (index: number) => void;
   skipDisliked: boolean;
   setSkipDisliked: (on: boolean) => void;
+  /** When the music runs out, Echoes' own recommendations go on. */
+  autoplay: boolean;
+  setAutoplay: (on: boolean) => void;
+  /** This queued song was added by Echoes' recommendations. */
+  isRecommended: (uri: string) => boolean;
   notify: (message: string) => void;
   activate: () => void;
   playMockPlaylist: (p: MockPlaylist, startAt?: number) => void;
@@ -64,6 +73,17 @@ const SKIP_DISLIKED_KEY = "echoes.skipDisliked";
 const SMART_QUEUE_LOW = 5;
 const SMART_TOP_UP = 10;
 const SKIP_GAP_MS = 260;
+const AUTOPLAY_KEY = "echoes.autoplay";
+/** Recommendations fetched at once, and added to the queue at a time. */
+const AUTOPLAY_FETCH = 12;
+const AUTOPLAY_ADD = 3;
+const AUTOPLAY_RETRY_MS = 60_000;
+
+/** What the user started: recommendations suit it, and never repeat it. */
+interface ActiveList {
+  uri: string | null;
+  rows: TrackRow[];
+}
 
 interface SmartSession {
   order: string[];
@@ -99,6 +119,14 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   const [smartOn, setSmartOn] = useState(() => localStorage.getItem(SMART_KEY) === "true");
   const [skipDisliked, setSkipDislikedState] = useState(() => localStorage.getItem(SKIP_DISLIKED_KEY) !== "false");
   const smartSession = useRef<SmartSession | null>(null);
+  const [autoplay, setAutoplayState] = useState(() => localStorage.getItem(AUTOPLAY_KEY) !== "false");
+  const active = useRef<ActiveList>({ uri: null, rows: [] });
+  const recommended = useRef({ list: [] as TrackRow[], added: [] as TrackRow[], loading: false, retryAt: 0, session: 0 });
+  /** New music was chosen: forget the recommendations for the last one. */
+  function setActive(uri: string | null, rows: TrackRow[]) {
+    active.current = { uri, rows };
+    recommended.current = { list: [], added: [], loading: false, retryAt: 0, session: recommended.current.session + 1 };
+  }
   useEffect(() => localStorage.setItem(SMART_KEY, String(smartOn)), [smartOn]);
 
   // ---- Sources ----
@@ -249,6 +277,45 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     void send({ type: "addToQueue", uris });
   }, [snapshot.queue, mode, send]);
 
+  // ---- Autoplay: Echoes' own recommendations once the music runs out ----
+  useEffect(() => {
+    const r = recommended.current;
+    if (!autoplay || mode !== "live" || !playingNow || !currentUri || snapshot.repeat !== "off") return;
+    const s = smartSession.current;
+    if (s && s.next < s.order.length) return; // the playlist itself isn't finished
+    const plan = autoplayPlan(snapshot.queue);
+    if (plan === "none") return;
+    const list = active.current;
+    const contextUri = list.uri ?? snapshot.context?.uri ?? null;
+    if (plan === "add" && r.list.length && Date.now() - lastTopUp.current > 4000) {
+      const never = neverNow(libraryRef.current, snapshot);
+      const ok = without(r.list, [...list.rows, ...r.added, ...never.songs], never.uris);
+      const next = ok.slice(0, AUTOPLAY_ADD);
+      r.list = ok.slice(AUTOPLAY_ADD);
+      if (next.length) {
+        lastTopUp.current = Date.now();
+        r.added = [...r.added, ...next];
+        void send({ type: "addToQueue", uris: next.map((t) => t.uri) });
+      }
+    }
+    if (r.list.length || r.loading || Date.now() < r.retryAt) return;
+    r.loading = true;
+    // Without a list of its own (started in Spotify), go by the song that's playing.
+    const rows = list.rows.length ? list.rows : snapshot.track ? [rowFromTrack(snapshot.track, 0)] : [];
+    metadata
+      .recommend(buildRequest(libraryRef.current, snapshot, { contextUri, rows, limit: AUTOPLAY_FETCH, avoid: r.added }), false)
+      .then((x) => x.songs.map((y) => y.track), () => [])
+      .then((tracks) => {
+        if (recommended.current.session !== r.session) return; // something else plays now
+        r.loading = false;
+        r.list = tracks;
+        r.retryAt = tracks.length ? 0 : Date.now() + AUTOPLAY_RETRY_MS;
+        rerender();
+      });
+    // rerender() runs this again when recommendations arrive.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [snapshot.queue, currentUri, playingNow, snapshot.repeat, mode, autoplay, recommended.current.list]);
+
   /** Plays `order` (already arranged) from its first song. */
   function startOrder(rows: TrackRow[], ctx: PlayContext, smart: boolean) {
     if (!rows.length) return;
@@ -262,6 +329,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       return;
     }
     if (mode !== "live") return showError("Connect Spotify Soloist to play Spotify songs.");
+    setActive(ctx?.uri ?? null, rows);
     const uris = rows.filter((r) => r.playable).map((r) => r.uri);
     if (!uris.length) return showError("Spotify says these songs aren't available to play.");
     if (smart) {
@@ -336,6 +404,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       playUri: (uri) => {
         if (mode !== "live") return showError("Connect Spotify Soloist to play Spotify music.");
         smartSession.current = null;
+        setActive(uri, []);
         void send({ type: "play", uri });
       },
       addToQueue: (items) => {
@@ -358,6 +427,12 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
         setSkipDislikedState(on);
         localStorage.setItem(SKIP_DISLIKED_KEY, String(on));
       },
+      autoplay,
+      setAutoplay: (on) => {
+        setAutoplayState(on);
+        localStorage.setItem(AUTOPLAY_KEY, String(on));
+      },
+      isRecommended: (uri) => recommended.current.added.some((t) => t.uri === uri),
       notify: showError,
       cycleRepeat: () => void send({ type: "setRepeat", mode: NEXT_REPEAT[snapshot.repeat] }),
       activate: () => void send({ type: "activate" }),
@@ -385,12 +460,20 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
         const at = playable.indexOf(row);
         // The context can only be used when it starts at the first playable song.
         const contextUri = context?.playable && at === 0 && rows.indexOf(row) === 0 ? context.uri : null;
-        void send({ type: "playList", contextUri, trackUris: playable.map((r) => r.uri), index: at });
+        setActive(context?.uri ?? null, rows);
+        const uris = playable.map((r) => r.uri);
+        // Without a context only the first songs are queued at once; the rest follow as they play.
+        if (!contextUri) {
+          const order = uris.slice(at);
+          smartSession.current = { order, next: Math.min(order.length, 1 + PLAY_QUEUE_FIRST) };
+          lastTopUp.current = Date.now();
+        }
+        void send({ type: "playList", contextUri, trackUris: uris, index: at });
       },
     }),
     // fade's fields are read on every render (rerender() is called when they change)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [mode, snapshot, connection, error, fade.isFading, fade.isPlaying, fade.volume, smartOn, skipDisliked],
+    [mode, snapshot, connection, error, fade.isFading, fade.isPlaying, fade.volume, smartOn, skipDisliked, autoplay],
   );
 
   return <PlayerContext.Provider value={value}>{children}</PlayerContext.Provider>;

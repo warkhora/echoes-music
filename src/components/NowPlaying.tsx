@@ -73,10 +73,11 @@ function QueueRow({ item, onClick }: { item: QueueItem; onClick: () => void }) {
 }
 
 function QueueTab() {
-  const { snapshot, skipTo, shuffleMode } = usePlayer();
+  const { snapshot, skipTo, shuffleMode, isRecommended, autoplay, setAutoplay, mode } = usePlayer();
   const t = snapshot.track;
   const indexed = snapshot.queue.map((q, i) => ({ q, i }));
-  const queued = indexed.filter(({ q }) => q.source === "queue");
+  const queued = indexed.filter(({ q }) => q.source === "queue" && !isRecommended(q.track.uri));
+  const picked = indexed.filter(({ q }) => q.source === "queue" && isRecommended(q.track.uri));
   const rest = indexed.filter(({ q }) => q.source !== "queue");
   const onlyAutoplay = rest.length > 0 && rest.every((r) => r.q.source === "autoplay");
   return (
@@ -97,8 +98,20 @@ function QueueTab() {
           <ol className="np-queue">{queued.map(({ q, i }) => <QueueRow key={q.uid} item={q} onClick={() => skipTo(i)} />)}</ol>
         </section>
       )}
+      {picked.length > 0 && (
+        <section className="np-card sq">
+          <h3>Recommended for you</h3>
+          <ol className="np-queue">{picked.map(({ q, i }) => <QueueRow key={q.uid} item={q} onClick={() => skipTo(i)} />)}</ol>
+        </section>
+      )}
+      {mode === "live" && (
+        <label className="toggle-row np-autoplay sq">
+          <input type="checkbox" checked={autoplay} onChange={(e) => setAutoplay(e.currentTarget.checked)} />
+          <span><strong>Keep playing</strong><small className="muted">Echoes adds songs like these when the music runs out.</small></span>
+        </label>
+      )}
       <section className="np-card sq">
-        <h3>{onlyAutoplay ? "Autoplay" : `Next from ${snapshot.context?.name || "this list"}`}</h3>
+        <h3>{onlyAutoplay ? "Spotify's autoplay" : `Next from ${snapshot.context?.name || "this list"}`}</h3>
         {rest.length === 0 ? <p className="muted">Nothing else queued.</p> : <ol className="np-queue">{rest.slice(0, 30).map(({ q, i }) => <QueueRow key={q.uid} item={q} onClick={() => skipTo(i)} />)}</ol>}
       </section>
       <p className="np-demo-note">Click a song to skip ahead to it. Add songs with ••• → Add to queue. Spotify Soloist can't remove or reorder queued songs.</p>

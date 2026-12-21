@@ -1,7 +1,7 @@
 import { useMemo } from "react";
 import { usePlayer } from "../player/PlayerProvider";
 import type { Track } from "../providers/playback/types";
-import { usePlaylists } from "../pages/CollectionPages";
+import { usePlaylists } from "../providers/metadata/usePlaylists";
 import { AlbumCard, PlaylistCard } from "../pages/common";
 
 export function LibraryView() {

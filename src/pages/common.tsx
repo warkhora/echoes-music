@@ -182,6 +182,21 @@ export function TrackTable({
   );
 }
 
+/** A song as a card; `note` says why it's here. */
+export function SongCard({ row, onPlay, note }: { row: TrackRow; onPlay: () => void; note?: string }) {
+  return (
+    <div className="card song-card sq">
+      <button className="card-art" onClick={onPlay} aria-label={`Play ${row.title}`} title={`Play ${row.title}`}>
+        <Art src={row.image} size="card" label={row.title} />
+        <span className="card-play sq" aria-hidden="true"><PlayIcon size={20} /></span>
+      </button>
+      <strong><EntityLink uri={row.uri} title={row.title}>{row.title}</EntityLink></strong>
+      <small><ArtistLinks artists={row.artists} fallback="Song" /></small>
+      {note && <small className="card-note" title={note}>{note}</small>}
+    </div>
+  );
+}
+
 export function AlbumCard({ a, sub }: { a: AlbumSummary; sub?: ReactNode }) {
   const { navigate } = useNav();
   return (

@@ -2,6 +2,8 @@ mod account;
 mod commands;
 mod google_auth;
 mod providers;
+mod updater;
+mod visualizer;
 
 use providers::metadata::{self, MetadataService};
 use providers::soloist::SoloistService;
@@ -12,12 +14,15 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .manage(updater::UpdateService::default())
         .setup(|app| {
             // Soloist starts once the frontend says which Echoes account is
             // signed in (account_activate): each account has its own pairing.
             app.manage(MetadataService::new(app.handle().clone()));
             app.manage(SoloistService::new(app.handle().clone()));
             tauri::async_runtime::spawn(MetadataService::prefetch_loop(app.handle().clone()));
+            tauri::async_runtime::spawn(updater::run(app.handle().clone()));
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -60,6 +65,15 @@ pub fn run() {
             metadata::spotify_web_sign_out,
             metadata::spotify_web_liked_contains,
             metadata::spotify_web_set_liked,
+            metadata::spotify_web_playlist_add,
+            metadata::spotify_web_playlist_remove,
+            metadata::recommend::recommend_songs,
+            visualizer::visualizer_start,
+            visualizer::visualizer_stop,
+            updater::updater_state,
+            updater::updater_check,
+            updater::updater_install,
+            updater::updater_later,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

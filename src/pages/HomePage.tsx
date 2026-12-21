@@ -12,8 +12,9 @@ import { playlistUri, rowFromSaved, useLibrary, type EchoesPlaylist } from "../l
 import { Carousel } from "../components/Carousel";
 import { ArtistLinks, EntityLink } from "../components/Links";
 import { ClockIcon, DiscIcon, FlameIcon, HeartIcon, PlayIcon, ShuffleIcon } from "../components/icons";
-import { usePlaylists } from "./CollectionPages";
-import { AlbumCard, Art, PlaylistArt, PlaylistCard, formatCount, formatDuration } from "./common";
+import { usePlaylists } from "../providers/metadata/usePlaylists";
+import { RecommendedForYou } from "../components/Recommended";
+import { AlbumCard, Art, PlaylistArt, PlaylistCard, SongCard, formatCount, formatDuration } from "./common";
 
 function greeting() {
   const h = new Date().getHours();
@@ -143,19 +144,6 @@ function FeaturedHero({ featured }: { featured: Featured }) {
 
 // ---------- Cards and short lists ----------
 
-function SongCard({ row, onPlay }: { row: TrackRow; onPlay: () => void }) {
-  return (
-    <div className="card song-card sq">
-      <button className="card-art" onClick={onPlay} aria-label={`Play ${row.title}`} title={`Play ${row.title}`}>
-        <Art src={row.image} size="card" label={row.title} />
-        <span className="card-play sq" aria-hidden="true"><PlayIcon size={20} /></span>
-      </button>
-      <strong><EntityLink uri={row.uri} title={row.title}>{row.title}</EntityLink></strong>
-      <small><ArtistLinks artists={row.artists} fallback="Song" /></small>
-    </div>
-  );
-}
-
 function ShortList({ title, rows, onPlay, emptyText }: { title: string; rows: { key: string; row: TrackRow }[]; onPlay: (i: number) => void; emptyText: string }) {
   return (
     <section className="home-list sq">
@@ -238,6 +226,8 @@ export function HomePage() {
       )}
 
       <StatsRow listening={listening} saved={liked ?? lib.favorites.length} savedIn={liked != null ? "In Liked Songs" : "In Favorites"} />
+
+      <RecommendedForYou />
 
       {cards.length > 0 && <Carousel label="For you" title="Picked from your listening">{cards}</Carousel>}
 

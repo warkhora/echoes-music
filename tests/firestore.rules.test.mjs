@@ -289,3 +289,28 @@ test("privacy setting: owner only, public or private", async () => {
   await assertFails(setDoc(ref(as(BOB)), { visibility: "public", updatedAt: Date.now() }));
   await assertFails(getDoc(ref(as(BOB))));
 });
+
+test("only the owner can change a playlist, Public or Private", async () => {
+  const alice = as(ALICE);
+  const bob = as(BOB);
+  const nobody = env.unauthenticatedContext().firestore();
+  const ref = (db, i) => doc(db, "users", ALICE, "echoesPlaylists", i);
+  await setDoc(doc(alice, "directory", ALICE), listing()); // her profile is Public
+  for (const [id, visibility] of [["publicone1", "public"], ["privateone1", "private"]]) {
+    const p = { ...pl(), visibility };
+    await assertSucceeds(setDoc(ref(alice, id), p));
+    // Alice adds and removes songs, whichever it is.
+    await assertSucceeds(setDoc(ref(alice, id), { ...p, tracks: [...p.tracks, { ...saved, uri: "spotify:track:added1" }] }));
+    await assertSucceeds(setDoc(ref(alice, id), { ...p, tracks: [] }));
+    await assertSucceeds(setDoc(ref(alice, id), p));
+    // Nobody else can add, remove, rename, show, hide or delete.
+    for (const db of [bob, nobody]) {
+      await assertFails(setDoc(ref(db, id), { ...p, tracks: [...p.tracks, { ...saved, uri: "spotify:track:added2" }] }));
+      await assertFails(updateDoc(ref(db, id), { tracks: [] }));
+      await assertFails(updateDoc(ref(db, id), { name: "Mine now" }));
+      await assertFails(updateDoc(ref(db, id), { visibility: "public" }));
+      await assertFails(deleteDoc(ref(db, id)));
+    }
+  }
+  await assertFails(setDoc(ref(bob, "plantedone1"), pl()));
+});

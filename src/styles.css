@@ -1111,3 +1111,57 @@ textarea.input { resize: vertical; min-height: 80px; line-height: 1.45; }
 .inline-icon { display: inline-block; vertical-align: -2px; }
 /* A true circle, not a squircle. */
 .art.round, .person-avatar { corner-shape: round; }
+
+/* ============ Recommendations ============ */
+.card-note { color: var(--text-3); }
+.rec-loading { height: 220px; --r: 18px; margin-top: 12px; }
+.rec-list { display: flex; flex-direction: column; gap: 2px; margin-top: 28px; }
+.rec-row { grid-template-columns: 40px minmax(0, 1.2fr) minmax(0, 1fr) auto; }
+.rec-reason { color: var(--text-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.np-autoplay { margin: 0 0 12px; }
+
+/* ============ Visualizer ============ */
+.ext-head-actions { display: flex; gap: 4px; }
+.ext-head-actions .icon-btn.on { color: var(--accent-2); }
+.viz { position: absolute; inset: 0; z-index: 1; opacity: 0; transition: opacity 0.7s var(--ease); }
+.viz.ready { opacity: 1; }
+/* The glow the rings rise from. */
+.viz::before {
+  content: ""; position: absolute; inset: 0; opacity: 0.3; transition: --accent 1s;
+  background: radial-gradient(46% 34% at 50% 54%, var(--accent), transparent 72%);
+}
+.viz canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+.viz-song { position: absolute; z-index: 2; left: 28px; right: 28px; bottom: calc(var(--bar-space) + 4px); pointer-events: none; }
+.viz-song a, .viz-song button { pointer-events: auto; }
+.viz-song h1 { margin: 0; font-size: clamp(24px, 2.8vw, 40px); letter-spacing: -0.03em; line-height: 1.12; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.viz-song p { margin: 6px 0 0; color: var(--text-2); font-size: 16px; font-weight: 600; }
+.viz-note { position: absolute; z-index: 2; top: 48px; left: 20px; margin: 0; }
+[data-theme="light"] .viz::before { opacity: 0.18; }
+
+/* ============ Update popup ============ */
+.update-layer { position: fixed; inset: 0; z-index: 90; display: grid; place-items: center; padding: 24px; background: rgba(0, 0, 0, 0.42); animation: update-fade 0.2s ease-out; }
+.update-card {
+  --r: 26px; width: min(460px, 100%); max-height: min(620px, 100%); display: flex; flex-direction: column; padding: 26px 26px 22px;
+  background: color-mix(in srgb, var(--surface-1) 68%, transparent); border: 1px solid var(--glass-line);
+  box-shadow: 0 30px 80px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  backdrop-filter: blur(34px) saturate(1.5); animation: update-in 0.34s var(--ease);
+}
+.no-blur .update-card { background: var(--surface-1); }
+.update-card h2 { margin: 0; font-size: 23px; letter-spacing: -0.025em; line-height: 1.2; }
+.update-card > p { margin: 5px 0 0; }
+.update-notes { margin: 16px -8px 0; padding: 2px 8px; overflow-y: auto; min-height: 60px; line-height: 1.5; font-size: 14px; user-select: text; border-radius: 10px; }
+.update-notes h3 { margin: 14px 0 6px; font-size: 14px; font-weight: 700; }
+.update-notes h3:first-child { margin-top: 0; }
+.update-notes p { margin: 0 0 7px; color: var(--text-2); }
+.update-notes .item { padding-left: 16px; position: relative; }
+.update-notes .item::before { content: ""; position: absolute; left: 3px; top: 0.62em; width: 5px; height: 5px; border-radius: 50%; background: var(--accent-2); }
+.update-card footer { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 18px; }
+.update-card footer .btn { flex: 1; justify-content: center; }
+.update-card footer small { flex-basis: 100%; line-height: 1.45; }
+.update-card .update-error { margin-top: 14px; color: var(--bad); }
+.update-progress { margin-top: 18px; display: flex; flex-direction: column; gap: 9px; font-variant-numeric: tabular-nums; }
+.update-bar { height: 6px; border-radius: 3px; overflow: hidden; background: var(--surface-3); }
+.update-bar i { display: block; height: 100%; background: var(--accent); transform-origin: left; transition: transform 0.25s linear; }
+@keyframes update-fade { from { opacity: 0; } }
+@keyframes update-in { from { opacity: 0; transform: translateY(14px) scale(0.975); } }
+@media (prefers-reduced-motion: reduce) { .update-layer, .update-card { animation: none; } }

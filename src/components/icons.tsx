@@ -84,6 +84,7 @@ export const SmartShuffleIcon = (p: P) => (
 );
 export const InfoIcon = (p: P) => (<Svg {...p}><circle cx="12" cy="12" r="8.5" /><path d="M12 11v5" /><circle cx="12" cy="8" r="0.6" fill="currentColor" /></Svg>);
 export const ExpandIcon = (p: P) => (<Svg {...p}><path d="M14 4h6v6" /><path d="M20 4l-7 7" /><path d="M10 20H4v-6" /><path d="M4 20l7-7" /></Svg>);
+export const EchoIcon = (p: P) => (<Svg {...p}><ellipse cx="12" cy="13" rx="2.6" ry="1.3" /><ellipse cx="12" cy="13" rx="6" ry="3.2" /><path d="M3.2 14.6c1.2 2.4 4.7 4 8.8 4s7.600-1.600 8.800-4" /><path d="M12 9.500V5" /><path d="M8.500 8V6.500" /><path d="M15.500 8V6.500" /></Svg>);
 export const CollapseIcon = (p: P) => (<Svg {...p}><path d="M20 10h-6V4" /><path d="M14 10l7-7" /><path d="M4 14h6v6" /><path d="M10 14l-7 7" /></Svg>);
 export const GlobeIcon = (p: P) => (<Svg {...p}><circle cx="12" cy="12" r="8.2" /><path d="M3.8 12h16.4" /><path d="M12 3.8c2.6 2.4 3.6 5.2 3.6 8.2s-1 5.8-3.6 8.2c-2.6-2.4-3.6-5.2-3.6-8.2s1-5.8 3.6-8.2Z" /></Svg>);
 export const LockIcon = (p: P) => (<Svg {...p}><rect x="5" y="10.5" width="14" height="9.5" rx="2.6" /><path d="M8 10.5V8a4 4 0 0 1 8 0v2.5" /></Svg>);
