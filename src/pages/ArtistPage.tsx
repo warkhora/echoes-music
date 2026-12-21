@@ -5,7 +5,7 @@ import { openExternal } from "../components/Links";
 import { usePlayer } from "../player/PlayerProvider";
 import { useNav } from "../nav/Navigation";
 import { metadata, useMetadata } from "../providers/metadata";
-import type { AlbumSummary, ArtistPage as ArtistData } from "../providers/metadata/types";
+import type { AlbumSummary, ArtistPage as ArtistData, MonthlyListeners } from "../providers/metadata/types";
 import { PlayIcon } from "../components/icons";
 import { AlbumCard, Notes, PageState, PlayButton, SmartShuffleButton, SourceBadge, TrackTable, formatCount, formatDate } from "./common";
 
@@ -13,11 +13,21 @@ export function useArtist(uri: string | null | undefined, name?: string) {
   return useMetadata<ArtistData>(uri ? `artist:${uri}` : null, () => metadata.artist(uri!, name));
 }
 
-export function listenersText(a: ArtistData) {
-  if (a.monthlyListeners != null) return `${formatCount(a.monthlyListeners)} monthly listeners`;
-  if (a.followers != null) return `${formatCount(a.followers)} followers`;
+/** Monthly listeners from kworb.net (updated daily, cached for 24 hours). */
+export function useMonthlyListeners(uri: string | null | undefined) {
+  return useMetadata<MonthlyListeners | null>(uri?.startsWith("spotify:artist:") ? `listeners:${uri}` : null, () => metadata.monthlyListeners(uri!)).data;
+}
+
+/** "12,345,678 monthly listeners", or null to show nothing (artist not on Kworb's chart). */
+export function listenersText(a: ArtistData | null, ml: MonthlyListeners | null | undefined) {
+  if (ml) return `${formatCount(ml.listeners)} monthly listeners`;
+  if (a?.monthlyListeners != null) return `${formatCount(a.monthlyListeners)} monthly listeners`;
+  if (a?.followers != null) return `${formatCount(a.followers)} followers`;
   return null;
 }
+
+export const listenersTitle = (ml: MonthlyListeners | null | undefined) =>
+  ml ? `#${ml.rank.toLocaleString()} on Spotify by monthly listeners · source: kworb.net, updated daily` : undefined;
 
 const TOP = 10;
 type ReleaseFilter = "all" | "album" | "single";
@@ -61,12 +71,13 @@ function LatestRelease({ a }: { a: AlbumSummary }) {
 
 export function ArtistPage({ uri, title }: { uri: string; title?: string }) {
   const { data, error, loading, reload } = useArtist(uri, title);
+  const monthly = useMonthlyListeners(uri);
   const { playList, playSmart } = usePlayer();
   const [filter, setFilter] = useState<ReleaseFilter>("all");
   const [bioOpen, setBioOpen] = useState(false);
   if (!data) return <PageState loading={loading} error={error} onRetry={reload} />;
 
-  const listeners = listenersText(data);
+  const listeners = listenersText(data, monthly);
   const top = data.topTracks.slice(0, TOP);
   const play = (i: number) => playList(top, i, null);
   const banner = data.banner ?? data.image;
@@ -81,7 +92,7 @@ export function ArtistPage({ uri, title }: { uri: string; title?: string }) {
         <div className="artist-banner-text">
           <span className="page-kind">Artist</span>
           <h1 title={data.name} className={data.name.length > 22 ? "long" : ""}>{data.name}</h1>
-          <p className="hero-meta">{listeners ?? <span title="Spotify doesn't share monthly listener numbers with apps">Monthly listeners not available</span>}</p>
+          {listeners && <p className="hero-meta" title={listenersTitle(monthly)}>{listeners}</p>}
         </div>
       </header>
 

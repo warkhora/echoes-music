@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { usePlayer } from "../player/PlayerProvider";
 import { formatTime } from "../player/hooks";
 import { useNav } from "../nav/Navigation";
-import { listenersText, useArtist } from "../pages/ArtistPage";
+import { listenersText, listenersTitle, useArtist, useMonthlyListeners } from "../pages/ArtistPage";
 import { savedFromTrack } from "../library/LibraryProvider";
 import { artistNames, Cover } from "./Cover";
 import { ArtistLinks, EntityLink } from "./Links";
@@ -22,7 +22,8 @@ function ArtistCard({ artist }: { artist: NamedRef }) {
   const [open, setOpen] = useState(false);
   const openArtist = () => artist.uri && navigate({ name: "artist", uri: artist.uri, title: artist.name });
   const banner = data?.banner ?? data?.image ?? null;
-  const listeners = data ? listenersText(data) : null;
+  const monthly = useMonthlyListeners(artist.uri);
+  const listeners = listenersText(data, monthly);
   const long = (data?.bio?.text.length ?? 0) > BIO_COLLAPSED_CHARS;
 
   return (
@@ -36,7 +37,7 @@ function ArtistCard({ artist }: { artist: NamedRef }) {
           {data?.image && <img className="np-artist-avatar" src={data.image} alt="" />}
           <div>
             <EntityLink uri={artist.uri} title={artist.name} className="np-artist-name">{artist.name}</EntityLink>
-            <small className="muted">{listeners ?? (loading ? "Loading…" : "Monthly listeners not available")}</small>
+            {listeners ? <small className="muted" title={listenersTitle(monthly)}>{listeners}</small> : loading && <small className="muted">Loading…</small>}
           </div>
         </div>
         {data?.bio ? (

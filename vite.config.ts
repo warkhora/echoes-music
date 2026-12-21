@@ -30,7 +30,8 @@ export default defineConfig(() => ({
       : undefined,
     watch: {
       // 3. tell Vite to ignore watching `src-tauri`
-      ignored: ["**/src-tauri/**"],
+      // The website has its own dev server; its builds must not reload the app.
+      ignored: ["**/src-tauri/**", "**/echoes-web/**"],
     },
   },
 }));

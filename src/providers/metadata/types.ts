@@ -101,7 +101,18 @@ export interface WebStatus {
   signedIn: boolean;
   userName: string | null;
   redirectUri: string;
+  /** The user's own Client ID; null while Echoes' built-in one is used. */
   clientId: string | null;
+  builtIn: boolean;
+  /** Spotify refused the built-in app for this account. */
+  builtinRefused: boolean;
+}
+
+/** From kworb.net's daily chart; null when Kworb doesn't list the artist. */
+export interface MonthlyListeners {
+  listeners: number;
+  /** 1 = most monthly listeners on Spotify. */
+  rank: number;
 }
 
 export interface MetadataSettings {
@@ -112,6 +123,8 @@ export interface LyricLine {
   timeMs: number;
   /** Empty for an instrumental break. */
   text: string;
+  /** Word timestamps, when the LRC has them; otherwise the app spreads the words. */
+  words?: { timeMs: number; text: string }[];
 }
 
 /** From LRCLIB. `synced` is empty when only plain lyrics exist. */

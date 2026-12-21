@@ -13,6 +13,7 @@ import {
 } from "firebase/auth";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { auth } from "../lib/firebase";
+import { firebaseConfig } from "../lib/firebaseConfig";
 import { ensureUserProfile } from "../lib/db";
 
 interface AuthState {
@@ -66,10 +67,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           // and hands Google's credential back to us.
           const tokens = await invoke<{ idToken: string; accessToken: string }>("google_sign_in", {
             config: {
-              apiKey: import.meta.env.VITE_FIREBASE_API_KEY,
-              authDomain: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN,
-              projectId: import.meta.env.VITE_FIREBASE_PROJECT_ID,
-              appId: import.meta.env.VITE_FIREBASE_APP_ID,
+              apiKey: firebaseConfig.apiKey,
+              authDomain: firebaseConfig.authDomain,
+              projectId: firebaseConfig.projectId,
+              appId: firebaseConfig.appId,
             },
           });
           const credential = GoogleAuthProvider.credential(tokens.idToken || null, tokens.accessToken);

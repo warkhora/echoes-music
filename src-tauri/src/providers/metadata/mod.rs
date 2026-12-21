@@ -9,12 +9,14 @@
 //!    no login).
 //! 3. `wikipedia`: artist biographies (optional setting; sends artist names).
 //! 4. `lrclib`: song lyrics, time-synced where available.
+//! 5. `kworb`: monthly listeners from kworb.net's daily chart (top ~27,500 artists).
 //!
 //! Everything goes through `cache` (memory + disk) so pages open instantly and
 //! Spotify isn't asked twice. Fields no source has stay empty (typed
 //! fallbacks), and each page carries `notes` that say why.
 
 pub mod cache;
+pub mod kworb;
 pub mod lrclib;
 pub mod model;
 pub mod observed;
@@ -76,6 +78,7 @@ pub struct MetadataService {
     http: reqwest::Client,
     cache: Cache,
     web: SpotifyWeb,
+    kworb: kworb::Kworb,
     observed: Arc<Mutex<Observed>>,
     last_save: Mutex<(Instant, u64)>,
 }
@@ -94,6 +97,7 @@ impl MetadataService {
             .unwrap_or_default();
         Self {
             web: SpotifyWeb::new(app.clone(), http.clone()),
+            kworb: kworb::Kworb::new(http.clone(), cache_dir.clone()),
             cache: Cache::new(cache_dir),
             http,
             observed: Arc::new(Mutex::new(observed)),
@@ -446,7 +450,8 @@ impl MetadataService {
     // ---------- Lyrics & stats ----------
 
     pub async fn lyrics(&self, q: lrclib::LyricsQuery) -> Result<lrclib::Lyrics, String> {
-        let key = format!("lrc:{}", q.uri);
+        // v2: lines carry word times (older cached copies may hold raw <mm:ss> tags).
+        let key = format!("lrc2:{}", q.uri);
         let miss_key = format!("lrc-miss:{}", q.uri);
         let stale = match self.cache.get::<lrclib::Lyrics>(&key, TTL_LYRICS) {
             Hit::Fresh(v) => return Ok(v),
@@ -515,6 +520,13 @@ pub async fn metadata_artist(svc: Svc<'_>, uri: String, name: Option<String>) ->
     svc.artist(&uri, name).await
 }
 
+/// Monthly listeners for `spotify:artist:ID` (None when Kworb doesn't list the artist).
+#[tauri::command]
+pub async fn metadata_monthly_listeners(svc: Svc<'_>, uri: String) -> Result<Option<kworb::MonthlyListeners>, String> {
+    let Some(id) = uri.strip_prefix("spotify:artist:") else { return Ok(None) };
+    svc.kworb.lookup(id).await
+}
+
 #[tauri::command]
 pub async fn metadata_track(svc: Svc<'_>, uri: String) -> Result<TrackPage, String> {
     svc.track(&uri).await
@@ -548,6 +560,13 @@ pub fn spotify_web_status(svc: Svc<'_>) -> WebStatus {
 #[tauri::command]
 pub fn spotify_web_set_client_id(svc: Svc<'_>, client_id: String) -> Result<WebStatus, String> {
     svc.web.set_client_id(&client_id)?;
+    svc.cache.clear();
+    Ok(svc.web_status())
+}
+
+#[tauri::command]
+pub fn spotify_web_use_builtin(svc: Svc<'_>) -> Result<WebStatus, String> {
+    svc.web.use_builtin()?;
     svc.cache.clear();
     Ok(svc.web_status())
 }

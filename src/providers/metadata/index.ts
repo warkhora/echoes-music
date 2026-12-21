@@ -5,7 +5,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { inTauri } from "../playback/soloist";
 import { demo } from "./demo";
-import type { AlbumPage, ArtistPage, Lyrics, LyricsQuery, MetadataSettings, PlaylistPage, PlaylistsResult, ProfileStats, TrackPage, WebStatus } from "./types";
+import type { AlbumPage, ArtistPage, Lyrics, MonthlyListeners, LyricsQuery, MetadataSettings, PlaylistPage, PlaylistsResult, ProfileStats, TrackPage, WebStatus } from "./types";
 
 const isDemo = (uri: string) => uri.startsWith("mock:");
 const FRESH_MS = 2 * 60_000;
@@ -34,9 +34,13 @@ export const metadata = {
 
   settings: () => call<MetadataSettings>("metadata_settings"),
   saveSettings: (settings: MetadataSettings) => call<void>("metadata_save_settings", { settings }),
+  /** Only real Spotify artists can be on Kworb's chart. */
+  monthlyListeners: (uri: string): Promise<MonthlyListeners | null> =>
+    uri.startsWith("spotify:artist:") ? call("metadata_monthly_listeners", { uri }) : Promise.resolve(null),
   webStatus: () => call<WebStatus>("spotify_web_status"),
   webRefreshStatus: () => call<WebStatus>("spotify_web_refresh_status"),
   webSetClientId: (clientId: string) => call<WebStatus>("spotify_web_set_client_id", { clientId }),
+  webUseBuiltIn: () => call<WebStatus>("spotify_web_use_builtin"),
   webSignIn: () => call<WebStatus>("spotify_web_sign_in"),
   webSignOut: () => call<WebStatus>("spotify_web_sign_out"),
 };

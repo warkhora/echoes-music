@@ -34,6 +34,15 @@ const SCOPES: &str = "playlist-read-private playlist-read-collaborative user-lib
 /// Register exactly this in the Spotify dashboard. (For PKCE, Spotify accepts
 /// any loopback port with this path, so a busy port falls back to a random one.)
 pub const REDIRECT_PORT: u16 = 43821;
+
+/// Echoes Music's own Spotify app, used unless the user enters their own Client ID.
+/// Not a secret: PKCE sign-in has no client secret. While the app is in Spotify's
+/// development mode it only works for accounts its owner has added in the Spotify
+/// dashboard (at most 5); everyone else connects with their own Client ID.
+pub const BUILTIN_CLIENT_ID: &str = "702e9615d030438c9e6010ed534d7536";
+/// What `get` returns for a 403; on `/me` it means the account isn't allowed in.
+const FORBIDDEN: &str = "Spotify doesn't let this app read that (Personal-tier limits or a private list).";
+const BUILTIN_REFUSED: &str = "Spotify hasn't opened Echoes' built-in app to your account. Connect with your own Spotify app instead.";
 const CALLBACK_PATH: &str = "/callback";
 const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(300);
 const KEYRING_SERVICE: &str = "com.echoesmusic.app/spotify-web";
@@ -54,7 +63,10 @@ pub fn redirect_uri(port: u16) -> String {
 #[derive(Serialize, Deserialize, Default, Clone)]
 #[serde(rename_all = "camelCase", default)]
 pub struct WebConfig {
+    /// The user's own Client ID; None = the built-in one.
     pub client_id: Option<String>,
+    /// Spotify refused the built-in app for this user (not on its allowlist).
+    pub builtin_refused: bool,
 }
 
 fn config_path(app: &AppHandle) -> Option<std::path::PathBuf> {
@@ -132,22 +144,30 @@ impl SpotifyWeb {
         Self { app, http, session: Mutex::default(), refresh_lock: tokio::sync::Mutex::new(()) }
     }
 
-    pub fn client_id(&self) -> Option<String> {
-        load_config(&self.app).client_id.filter(|c| valid_client_id(c))
+    /// The user's own Client ID, if they entered one (the built-in one doesn't count).
+    pub fn own_client_id(&self) -> Option<String> {
+        load_config(&self.app).client_id.filter(|c| valid_client_id(c) && !c.eq_ignore_ascii_case(BUILTIN_CLIENT_ID))
+    }
+
+    /// The Client ID sign-in and token refresh use.
+    pub fn client_id(&self) -> String {
+        self.own_client_id().unwrap_or_else(|| BUILTIN_CLIENT_ID.to_string())
     }
 
     pub fn signed_in(&self) -> bool {
-        self.client_id().is_some() && stored_refresh_token().is_some()
+        stored_refresh_token().is_some()
     }
 
     pub fn status(&self) -> WebStatus {
-        let client_id = self.client_id();
+        let own = self.own_client_id();
         WebStatus {
-            configured: client_id.is_some(),
+            configured: true,
             signed_in: self.signed_in(),
             user_name: self.session.lock().unwrap().user_name.clone(),
             redirect_uri: redirect_uri(REDIRECT_PORT),
-            client_id,
+            built_in: own.is_none(),
+            builtin_refused: load_config(&self.app).builtin_refused,
+            client_id: own,
         }
     }
 
@@ -156,13 +176,34 @@ impl SpotifyWeb {
         if !valid_client_id(id) {
             return Err("A Spotify Client ID is 32 letters and numbers (0–9, a–f). Copy it from your app's Settings.".into());
         }
+        if id.eq_ignore_ascii_case(BUILTIN_CLIENT_ID) {
+            return self.use_builtin();
+        }
         let mut c = load_config(&self.app);
-        if c.client_id.as_deref() != Some(id) {
+        if self.own_client_id().as_deref() != Some(id) {
             // A different app: the old sign-in belongs to the old one.
             self.sign_out();
         }
         c.client_id = Some(id.to_string());
         save_config(&self.app, &c)
+    }
+
+    /// Go back to the built-in app (and try it again, even if it was refused before).
+    pub fn use_builtin(&self) -> Result<(), String> {
+        if self.own_client_id().is_some() {
+            self.sign_out();
+        }
+        save_config(&self.app, &WebConfig::default())
+    }
+
+    /// Spotify said no to the built-in app: forget the sign-in and remember it,
+    /// so Echoes offers the user's own Client ID instead.
+    fn refuse_builtin(&self) -> String {
+        self.sign_out();
+        let mut c = load_config(&self.app);
+        c.builtin_refused = true;
+        let _ = save_config(&self.app, &c);
+        BUILTIN_REFUSED.into()
     }
 
     pub fn sign_out(&self) {
@@ -173,7 +214,8 @@ impl SpotifyWeb {
     // ---------- Sign-in ----------
 
     pub async fn sign_in(&self) -> Result<WebStatus, String> {
-        let client_id = self.client_id().ok_or("Enter your Spotify Client ID first.")?;
+        let client_id = self.client_id();
+        let builtin = self.own_client_id().is_none();
         let listener = TcpListener::bind(("127.0.0.1", REDIRECT_PORT))
             .or_else(|_| TcpListener::bind(("127.0.0.1", 0)))
             .map_err(|e| e.to_string())?;
@@ -199,7 +241,7 @@ impl SpotifyWeb {
             .await
             .map_err(|e| e.to_string())??;
 
-        let tokens: TokenResponse = self
+        let resp = self
             .http
             .post(TOKEN)
             .form(&[
@@ -211,7 +253,11 @@ impl SpotifyWeb {
             ])
             .send()
             .await
-            .map_err(|e| e.to_string())?
+            .map_err(|e| e.to_string())?;
+        if builtin && resp.status() == reqwest::StatusCode::FORBIDDEN {
+            return Err(self.refuse_builtin());
+        }
+        let tokens: TokenResponse = resp
             .error_for_status()
             .map_err(|e| format!("Spotify refused the sign-in: {e}"))?
             .json()
@@ -226,12 +272,27 @@ impl SpotifyWeb {
             let _ = window.unminimize();
             let _ = window.set_focus();
         }
-        let _ = self.load_user_name().await;
+        // An account that isn't on the built-in app's allowlist can sign in, but
+        // every API call answers 403. Check now, so the user isn't left half-connected.
+        match self.load_user_name().await {
+            Err(e) if e == BUILTIN_REFUSED => return Err(e),
+            _ => {}
+        }
+        if builtin {
+            let mut c = load_config(&self.app);
+            if c.builtin_refused {
+                c.builtin_refused = false;
+                let _ = save_config(&self.app, &c);
+            }
+        }
         Ok(self.status())
     }
 
     pub async fn load_user_name(&self) -> Result<(), String> {
-        let me = self.get("/me", &[]).await?;
+        let me = match self.get("/me", &[]).await {
+            Err(e) if e == FORBIDDEN && self.own_client_id().is_none() => return Err(self.refuse_builtin()),
+            r => r?,
+        };
         self.session.lock().unwrap().user_name = me["display_name"].as_str().or(me["id"].as_str()).map(String::from);
         Ok(())
     }
@@ -245,7 +306,7 @@ impl SpotifyWeb {
             }
         }
         let _guard = self.refresh_lock.lock().await;
-        let client_id = self.client_id().ok_or("Spotify isn't connected.")?;
+        let client_id = self.client_id();
         let refresh = stored_refresh_token().ok_or("Spotify isn't connected.")?;
         let resp = self
             .http
@@ -300,7 +361,7 @@ impl SpotifyWeb {
                         .min(10);
                     tokio::time::sleep(Duration::from_secs(secs)).await;
                 }
-                403 => return Err("Spotify doesn't let this app read that (Personal-tier limits or a private list).".into()),
+                403 => return Err(FORBIDDEN.into()),
                 404 => return Err("Spotify couldn't find that.".into()),
                 429 => return Err("Spotify is rate-limiting requests. Try again in a moment.".into()),
                 s => return Err(format!("Spotify answered with an error ({s}).")),

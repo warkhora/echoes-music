@@ -1,14 +1,19 @@
-// Lyrics from LRCLIB. Synced lyrics highlight the current line and keep it
-// in view; plain lyrics are shown as text; otherwise a quiet empty state.
-import { useEffect, useRef, useState } from "react";
+// Lyrics from LRCLIB. Synced lyrics light up word by word (real word times when
+// the LRC has them, otherwise spread across the line), keep the current line in
+// view, and blur and fade lines by their distance from it; pointing at the
+// lyrics clears the blur. Plain lyrics are shown as text.
+import { Fragment, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { usePlayer } from "../player/PlayerProvider";
 import { metadata, useMetadata } from "../providers/metadata";
 import type { LyricLine } from "../providers/metadata/types";
 import { positionAt, type PlaybackSnapshot, type Track } from "../providers/playback/types";
 import { MicIcon } from "./icons";
+import { distanceStyle, wordProgress, wordTimings } from "./lyricsTiming";
 
 /** Show a line a moment early, the way people read along. */
 const LEAD_MS = 250;
+/** Words light up a touch early too, but less than lines. */
+const WORD_LEAD_MS = 120;
 /** After you scroll the lyrics yourself, auto-scroll waits this long. */
 const USER_SCROLL_PAUSE_MS = 3500;
 
@@ -47,6 +52,8 @@ function useActiveLine(lines: LyricLine[], snapshot: PlaybackSnapshot) {
 function SyncedLyrics({ lines }: { lines: LyricLine[] }) {
   const { snapshot, seek } = usePlayer();
   const active = useActiveLine(lines, snapshot);
+  const timings = useMemo(() => wordTimings(lines), [lines]);
+  const duration = snapshot.track?.durationMs ?? 0;
   const box = useRef<HTMLDivElement>(null);
   const userScrollAt = useRef(0);
   const canSeek = snapshot.capabilities.seek;
@@ -59,15 +66,43 @@ function SyncedLyrics({ lines }: { lines: LyricLine[] }) {
     el.scrollTo({ top: line.offsetTop - el.clientHeight * 0.36, behavior: reduce ? "auto" : "smooth" });
   }, [active]);
 
+  // Fill the current line's words as they're sung. Straight to the DOM, so a
+  // frame never re-renders React; only the active line's few words change.
+  useEffect(() => {
+    const row = active >= 0 ? box.current?.querySelector(`[data-i="${active}"]`) : null;
+    const spans = row ? Array.from(row.querySelectorAll<HTMLElement>(".w")) : [];
+    const words = timings[active] ?? [];
+    if (!spans.length || spans.length !== words.length) return;
+    const shown = spans.map(() => -1);
+    let frame = 0;
+    const tick = () => {
+      const ms = positionAt(snapshot.position, duration) + WORD_LEAD_MS;
+      spans.forEach((span, j) => {
+        const p = Math.round(wordProgress(words[j], ms) * 100) / 100;
+        if (p !== shown[j]) {
+          shown[j] = p;
+          span.style.setProperty("--p", String(p));
+        }
+      });
+      if (snapshot.position.speed !== 0) frame = requestAnimationFrame(tick);
+    };
+    tick();
+    return () => cancelAnimationFrame(frame);
+  }, [active, timings, snapshot.position, duration]);
+
   const markUserScroll = () => (userScrollAt.current = Date.now());
   return (
     <div className="lyrics synced" ref={box} onWheel={markUserScroll} onTouchMove={markUserScroll} onKeyDown={markUserScroll}>
       <div className="lyrics-pad" />
-      {lines.map((l, i) => (
+      {lines.map((l, i) => {
+        const fall = distanceStyle(i - Math.max(active, 0));
+        const words = timings[i];
+        return (
         <p
           key={i}
           data-i={i}
           className={`lyric ${i === active ? "active" : i < active ? "past" : ""} ${l.text ? "" : "gap"}`}
+          style={{ "--blur": `${fall.blur}px`, "--op": fall.opacity } as CSSProperties}
           onClick={() => {
             if (!canSeek) return;
             userScrollAt.current = 0;
@@ -75,9 +110,17 @@ function SyncedLyrics({ lines }: { lines: LyricLine[] }) {
           }}
           title={canSeek ? "Jump here" : undefined}
         >
-          {l.text || "♪"}
+          {words.length
+            ? words.map((w, j) => (
+                <Fragment key={j}>
+                  <span className="w">{w.text}</span>
+                  {j < words.length - 1 && " "}
+                </Fragment>
+              ))
+            : "♪"}
         </p>
-      ))}
+        );
+      })}
       <div className="lyrics-pad" />
     </div>
   );

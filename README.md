@@ -5,7 +5,7 @@ Desktop music player built with Tauri 2 (Rust) + React + TypeScript, using Fireb
 ## Setup
 
 1. `npm install`
-2. Copy `.env.example` to `.env.local` and fill in the Firebase web config.
+2. The Firebase web config is built in (`src/lib/firebaseConfig.ts`); `.env.local` can override it (see `.env.example`).
 3. `npm run tauri dev`
 
 ## Firebase
@@ -36,10 +36,7 @@ Types and helpers: `src/lib/db.ts`. Security rules: `firestore.rules`. Each user
 Linux (`.deb`, `.AppImage`, `.rpm`) when a version tag is pushed, and attaches them to one
 GitHub Release. The release stays a draft until all three platforms have finished, then it's published.
 
-1. Add these repository secrets (Settings → Secrets and variables → Actions), with the same
-   values as `.env.local`: `VITE_FIREBASE_API_KEY`, `VITE_FIREBASE_AUTH_DOMAIN`,
-   `VITE_FIREBASE_PROJECT_ID`, `VITE_FIREBASE_STORAGE_BUCKET`,
-   `VITE_FIREBASE_MESSAGING_SENDER_ID`, `VITE_FIREBASE_APP_ID`.
+1. No secrets are needed: the Firebase web config and the built-in Spotify Client ID are in the source.
 2. Set the version in `src-tauri/tauri.conf.json` (and `package.json`), commit, then:
    `git tag v0.1.0 && git push origin v0.1.0`
    The workflow refuses a tag that doesn't match the version in `tauri.conf.json`.

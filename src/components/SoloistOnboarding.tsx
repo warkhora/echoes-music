@@ -49,6 +49,8 @@ export function SoloistSetupFlow({ onClose, embedded = false }: { onClose: () =>
     reload().then((s) => {
       if (s.keySource !== "none") setPremium(true);
       if (s.exePath) void check(s.exePath);
+      // Exactly one soloist.exe on this PC: no need to ask which.
+      else if (s.exeCandidates.length === 1) void chooseExe(s.exeCandidates[0]);
       // Jump to the first step that still needs doing.
       setStep(s.keySource === "none" ? 0 : !s.exePath ? 1 : 2);
     });
@@ -234,12 +236,18 @@ export function SoloistSetupFlow({ onClose, embedded = false }: { onClose: () =>
               <div className="callout bad sq"><strong>soloist.exe didn't start.</strong><p>{exeCheck.message}</p></div>
             )}
 
-            <h3>Device name</h3>
-            <div className="ob-row">
-              <input className="input sq grow" value={deviceName} maxLength={64} onChange={(e) => setDeviceName(e.currentTarget.value)}
-                onBlur={() => deviceName.trim() && deviceName !== setup?.deviceName && void run(async () => { await soloist.saveSetup({ deviceName }); await reload(); })} />
-            </div>
-            <p className="muted small">This is the name you'll pick in Spotify's device list. Already run Soloist yourself? Start it with <code>--ws 127.0.0.1:0</code> and Echoes Music finds it automatically.</p>
+            {/* First-run setup uses the default name; it can be changed here in Soloist settings. */}
+            {!embedded && (
+              <>
+                <h3>Device name</h3>
+                <div className="ob-row">
+                  <input className="input sq grow" value={deviceName} maxLength={64} onChange={(e) => setDeviceName(e.currentTarget.value)}
+                    onBlur={() => deviceName.trim() && deviceName !== setup?.deviceName && void run(async () => { await soloist.saveSetup({ deviceName }); await reload(); })} />
+                </div>
+                <p className="muted small">This is the name you'll pick in Spotify's device list.</p>
+              </>
+            )}
+            <p className="muted small">Already run Soloist yourself? Start it with <code>--ws 127.0.0.1:0</code> and Echoes Music finds it automatically.</p>
           </>
         )}
 

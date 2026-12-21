@@ -1,6 +1,7 @@
 // Settings: connect the official Spotify Web API (optional, for playlists and
 // full album/artist pages) and choose whether bios come from Wikipedia.
 import { useEffect, useState } from "react";
+import { getVersion } from "@tauri-apps/api/app";
 import { invalidateMetadata, metadata } from "../providers/metadata";
 import type { MetadataSettings, WebStatus } from "../providers/metadata/types";
 import { inTauri, soloist } from "../providers/playback/soloist";
@@ -17,7 +18,9 @@ export function SpotifyConnect({ onStatus }: { onStatus?: (s: WebStatus) => void
     onStatus?.(s);
   };
   const [clientId, setClientId] = useState("");
-  const [busy, setBusy] = useState<null | "save" | "signin">(null);
+  // The user chose "Use my own Spotify app" before entering a Client ID.
+  const [ownChosen, setOwnChosen] = useState(false);
+  const [busy, setBusy] = useState<null | "save" | "signin" | "builtin">(null);
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
 
@@ -25,17 +28,20 @@ export function SpotifyConnect({ onStatus }: { onStatus?: (s: WebStatus) => void
     metadata.webStatus().then((s) => {
       setStatus(s);
       setClientId(s.clientId ?? "");
-      if (s.signedIn) metadata.webRefreshStatus().then(setStatus).catch(() => {});
+      if (s.signedIn) metadata.webRefreshStatus().then(setStatus).catch(() => metadata.webStatus().then(setStatus).catch(() => {}));
     }).catch((e) => setError(message(e)));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  async function run<T>(kind: "save" | "signin", f: () => Promise<T>) {
+  async function run<T>(kind: "save" | "signin" | "builtin", f: () => Promise<T>) {
     setBusy(kind);
     setError(null);
     try {
       return await f();
     } catch (e) {
       setError(message(e));
+      // A refusal of the built-in app changes the status: show the fallback.
+      metadata.webStatus().then(setStatus).catch(() => {});
     } finally {
       setBusy(null);
     }
@@ -55,6 +61,14 @@ export function SpotifyConnect({ onStatus }: { onStatus?: (s: WebStatus) => void
       setStatus(s);
       invalidateMetadata();
     });
+  const useBuiltIn = () =>
+    run("builtin", async () => {
+      const s = await metadata.webUseBuiltIn();
+      setStatus(s);
+      setClientId("");
+      setOwnChosen(false);
+      invalidateMetadata();
+    });
   const signOut = async () => {
     setStatus(await metadata.webSignOut());
     invalidateMetadata();
@@ -69,7 +83,10 @@ export function SpotifyConnect({ onStatus }: { onStatus?: (s: WebStatus) => void
     return (
       <div className="callout ok sq">
         <strong>Connected to Spotify{status.userName ? ` as ${status.userName}` : ""}</strong>
-        <p>Your playlists, Liked Songs and full album and artist pages now come from Spotify. Echoes Music only reads; it never changes your library.</p>
+        <p>
+          Your playlists, Liked Songs and full album and artist pages now come from Spotify. Echoes Music only reads; it never changes your library.
+          {status.builtIn ? " Connected through Echoes' built-in Spotify app." : " Connected through your own Spotify app."}
+        </p>
         <div className="row-gap">
           <button className="btn btn-ghost btn-small sq" onClick={signOut}>Disconnect</button>
           <button className="btn btn-ghost btn-small sq" onClick={() => soloist.open("webApps")}>Manage app access on Spotify</button>
@@ -78,12 +95,41 @@ export function SpotifyConnect({ onStatus }: { onStatus?: (s: WebStatus) => void
     );
   }
 
+  const refused = status.builtIn && status.builtinRefused;
+  const showOwn = !status.builtIn || refused || ownChosen;
+
+  // Default: one click with Echoes' built-in Spotify app.
+  if (!showOwn) {
+    return (
+      <div className="settings-steps">
+        <p className="muted">
+          Optional. Without it, pages show what has played in Echoes Music. With it, you get all your playlists and full albums and artists.
+          Spotify's own sign-in page opens in your browser; Echoes Music never sees your password.
+        </p>
+        <div className="row-gap">
+          <button className="btn sq" disabled={busy !== null} onClick={signIn}>
+            {busy === "signin" ? "Waiting for the browser…" : "Connect Spotify"}
+          </button>
+          <button className="link-btn" onClick={() => setOwnChosen(true)}>Use my own Spotify app instead</button>
+        </div>
+        {error && <div className="callout bad sq"><p>{error}</p></div>}
+      </div>
+    );
+  }
+
   return (
     <div className="settings-steps">
-      <p className="muted">
-        Optional. Without it, pages show what has played in Echoes Music. With it, you get all your playlists and full albums and artists.
-        It uses your own free Spotify developer app, which needs Spotify Premium.
-      </p>
+      {refused ? (
+        <div className="callout warn sq">
+          <strong>Spotify didn't let your account use Echoes' built-in app</strong>
+          <p>
+            Spotify only opens a new app to a few accounts its owner adds by hand. Connect with your own free Spotify app
+            instead: it takes about two minutes and needs Spotify Premium, which Soloist needs anyway.
+          </p>
+        </div>
+      ) : (
+        <p className="muted">Connect with your own free Spotify developer app (needs Spotify Premium).</p>
+      )}
       <ol className="steps">
         <li>
           <strong>Create an app</strong> in the Spotify developer dashboard (sign in with your Spotify account).{" "}
@@ -107,13 +153,18 @@ export function SpotifyConnect({ onStatus }: { onStatus?: (s: WebStatus) => void
         <li>
           <strong>Sign in</strong>: Spotify's own sign-in page opens in your browser. Echoes Music never sees your password.
           <div>
-            <button className="btn btn-small sq" disabled={!status.configured || busy !== null} onClick={signIn}>
+            <button className="btn btn-small sq" disabled={!status.clientId || busy !== null} onClick={signIn}>
               {busy === "signin" ? "Waiting for the browser…" : "Connect Spotify"}
             </button>
           </div>
         </li>
       </ol>
-      {error && <div className="callout bad sq"><p>{error}</p></div>}
+      <div>
+        <button className="link-btn" disabled={busy !== null} onClick={useBuiltIn}>
+          {refused ? "Try Echoes' built-in app again" : "Use Echoes' built-in app instead"}
+        </button>
+      </div>
+      {error && !(refused && error.includes("built-in app")) && <div className="callout bad sq"><p>{error}</p></div>}
     </div>
   );
 }
@@ -168,6 +219,17 @@ function AccountSettings() {
   );
 }
 
+function AboutSettings() {
+  const [version, setVersion] = useState<string | null>(null);
+  useEffect(() => void getVersion().then(setVersion).catch(() => {}), []);
+  return (
+    <div className="row-gap about-row">
+      <span className="muted">Echoes Music{version ? ` ${version}` : ""}</span>
+      <button className="btn btn-ghost btn-small sq" onClick={() => void soloist.open("releases")}>Check for updates</button>
+    </div>
+  );
+}
+
 export function SettingsPage({ onOpenSoloist, onRunSetup }: { onOpenSoloist: () => void; onRunSetup: () => void }) {
   return (
     <div className="view settings-view">
@@ -191,6 +253,10 @@ export function SettingsPage({ onOpenSoloist, onRunSetup }: { onOpenSoloist: () 
           <section>
             <h2 className="section-title">Artist info</h2>
             <BioSetting />
+          </section>
+          <section>
+            <h2 className="section-title">About</h2>
+            <AboutSettings />
           </section>
         </>
       ) : (

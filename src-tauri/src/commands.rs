@@ -143,6 +143,9 @@ pub fn playback_command(service: State<'_, SoloistService>, command: PlaybackCom
     service.send(&command)
 }
 
+/// Where Echoes Music's installers are published (Settings → Check for updates).
+pub const RELEASES_URL: &str = "https://github.com/warkhora/echoes-music/releases/latest";
+
 /// Opens one of a fixed set of help destinations (no arbitrary URLs).
 #[tauri::command]
 pub fn soloist_open(app: AppHandle, target: String) -> Result<(), String> {
@@ -155,6 +158,7 @@ pub fn soloist_open(app: AppHandle, target: String) -> Result<(), String> {
         "premium" => "https://www.spotify.com/account/overview/",
         "webDashboard" => "https://developer.spotify.com/dashboard",
         "webApps" => "https://www.spotify.com/account/apps/",
+        "releases" => RELEASES_URL,
         "firewall" if !cfg!(windows) => return Err("This shortcut is for Windows.".into()),
         "firewall" => {
             // Windows' "Allow an app through firewall" page.

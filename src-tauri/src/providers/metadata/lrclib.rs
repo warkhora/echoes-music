@@ -20,6 +20,47 @@ pub struct LyricLine {
     pub time_ms: u64,
     /// Empty for an instrumental break.
     pub text: String,
+    /// Word timestamps, when the LRC has them (`<mm:ss.xx>word`, "enhanced LRC").
+    /// Empty otherwise: the app then spreads the words across the line.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub words: Vec<LyricWord>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct LyricWord {
+    pub time_ms: u64,
+    pub text: String,
+}
+
+/// Splits `<00:12.30>Hello <00:12.80>world` into timed words and the plain text.
+/// Text before the first tag belongs to the line's own time (`None` here).
+fn split_word_tags(text: &str) -> (String, Vec<(Option<u64>, String)>) {
+    let mut words: Vec<(Option<u64>, String)> = vec![(None, String::new())];
+    let mut rest = text;
+    while let Some(open) = rest.find('<') {
+        let (before, after) = rest.split_at(open);
+        words.last_mut().unwrap().1.push_str(before);
+        match after[1..].find('>').and_then(|end| parse_stamp(&after[1..1 + end]).map(|ms| (end, ms))) {
+            Some((end, ms)) => {
+                words.push((Some(ms), String::new()));
+                rest = &after[end + 2..];
+            }
+            None => {
+                // Not a timestamp (for example a literal "<3"): keep it as text.
+                words.last_mut().unwrap().1.push('<');
+                rest = &after[1..];
+            }
+        }
+    }
+    words.last_mut().unwrap().1.push_str(rest);
+    let plain = words.iter().map(|(_, w)| w.as_str()).collect::<String>().split_whitespace().collect::<Vec<_>>().join(" ");
+    let timed = words
+        .into_iter()
+        .map(|(t, w)| (t, w.split_whitespace().collect::<Vec<_>>().join(" ")))
+        .filter(|(_, w)| !w.is_empty()) // a trailing tag only marks where the last word ends
+        .collect();
+    (plain, timed)
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
@@ -150,11 +191,18 @@ pub fn parse_lrc(text: &str) -> Vec<LyricLine> {
             }
             rest = after[end + 1..].trim_start();
         }
-        let text = rest.trim().to_string();
-        for ms in stamps {
-            // A positive offset means the lyrics come earlier.
-            let t = (ms as i64 - offset).max(0) as u64;
-            lines.push(LyricLine { time_ms: t, text: text.clone() });
+        // A positive offset means the lyrics come earlier.
+        let shift = |ms: u64| (ms as i64 - offset).max(0) as u64;
+        let (text, timed) = split_word_tags(rest.trim());
+        let has_word_times = timed.iter().any(|(t, _)| t.is_some());
+        for &ms in &stamps {
+            // Word times are absolute, so they only fit a line that appears once.
+            let words = if has_word_times && stamps.len() == 1 {
+                timed.iter().map(|(t, w)| LyricWord { time_ms: shift(t.unwrap_or(ms)), text: w.clone() }).collect()
+            } else {
+                vec![]
+            };
+            lines.push(LyricLine { time_ms: shift(ms), text: text.clone(), words });
         }
     }
     lines.sort_by_key(|l| l.time_ms);
@@ -173,10 +221,10 @@ mod tests {
         assert_eq!(
             l,
             vec![
-                LyricLine { time_ms: 4500, text: "Chorus".into() },
-                LyricLine { time_ms: 11840, text: "First line".into() },
-                LyricLine { time_ms: 19623, text: "".into() },
-                LyricLine { time_ms: 62_000, text: "Chorus".into() },
+                LyricLine { time_ms: 4500, text: "Chorus".into(), words: vec![] },
+                LyricLine { time_ms: 11840, text: "First line".into(), words: vec![] },
+                LyricLine { time_ms: 19623, text: "".into(), words: vec![] },
+                LyricLine { time_ms: 62_000, text: "Chorus".into(), words: vec![] },
             ]
         );
         assert_eq!(parse_stamp("03:07:25"), Some(187_250));
@@ -197,5 +245,25 @@ mod tests {
         assert_eq!(pick_best(&results, 200.0).unwrap()["id"], 2); // synced beats closer plain
         assert_eq!(pick_best(&results, 260.0).unwrap()["id"], 3);
         assert!(pick_best(&results, 100.0).is_none());
+    }
+
+    #[test]
+    fn keeps_word_timestamps() {
+        let lines = parse_lrc("[offset:+100]\n[00:12.00]<00:12.00>Hello  <00:12.50>big <00:13.20>world<00:14.00>\n[00:15.00]I <3 you\n[00:16.00][00:20.00]<00:16.00>Twice");
+        assert_eq!(lines[0].text, "Hello big world");
+        assert_eq!(
+            lines[0].words,
+            vec![
+                LyricWord { time_ms: 11_900, text: "Hello".into() },
+                LyricWord { time_ms: 12_400, text: "big".into() },
+                LyricWord { time_ms: 13_100, text: "world".into() },
+            ]
+        );
+        // "<3" isn't a timestamp, and plain lines carry no words.
+        assert_eq!(lines[1].text, "I <3 you");
+        assert!(lines[1].words.is_empty());
+        // A repeated line can't reuse absolute word times.
+        assert_eq!(lines[2].text, "Twice");
+        assert!(lines[2].words.is_empty() && lines[3].words.is_empty());
     }
 }

@@ -126,13 +126,18 @@ pub struct TrackPage {
 #[derive(Serialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct WebStatus {
-    /// A Spotify Client ID has been entered.
+    /// Always true now: the built-in Client ID is used until the user enters their own.
     pub configured: bool,
     pub signed_in: bool,
     pub user_name: Option<String>,
     /// The redirect URI to register in the Spotify dashboard.
     pub redirect_uri: String,
+    /// The user's own Client ID (None while the built-in one is used).
     pub client_id: Option<String>,
+    /// Signing in with the built-in Client ID.
+    pub built_in: bool,
+    /// Spotify refused the built-in app for this account: offer the user's own Client ID.
+    pub builtin_refused: bool,
 }
 
 /// `spotify:album:ID` → ("album", "ID").

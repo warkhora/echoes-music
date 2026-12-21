@@ -18,7 +18,7 @@ function on<T>(event: string, cb: (payload: T) => void): Promise<UnlistenFn> {
   return inTauri ? listen<T>(event, (e) => cb(e.payload)) : Promise.resolve(noop);
 }
 
-export type SoloistLink = "dashboard" | "docs" | "download" | "premium" | "firewall" | "exeFolder" | "webDashboard" | "webApps";
+export type SoloistLink = "dashboard" | "docs" | "download" | "premium" | "firewall" | "exeFolder" | "webDashboard" | "webApps" | "releases";
 
 export const soloist = {
   getSetup: () => invoke<SoloistSetup>("soloist_get_setup"),

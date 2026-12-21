@@ -11,7 +11,8 @@
     "test:rules": "firebase emulators:exec --only firestore --project demo-echoes-music \"node --test tests/\"",
     "deploy:rules": "firebase deploy --only firestore:rules --project roywegian",
     "test:fade": "node --test tests/fade.test.ts",
-    "test:smart": "node --test tests/smart.test.ts"
+    "test:smart": "node --test tests/smart.test.ts",
+    "test:lyrics": "node --test tests/lyrics.test.ts"
   },
   "dependencies": {
     "@tauri-apps/api": "^2",
