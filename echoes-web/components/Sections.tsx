@@ -1,73 +1,59 @@
 import { Reveal } from "./motion";
-import { ExpandIcon, HeartIcon, LockIcon, MicIcon, PaletteIcon, PauseIcon, PeopleIcon, ShuffleSmartIcon, SparkleCoverIcon, SyncIcon } from "./icons";
 import { Logo } from "./Logo";
-import { REPO_URL } from "@/lib/site";
+import { ALL_RELEASES_URL, REPO_URL } from "@/lib/site";
 
-const FEATURES = [
-  { icon: PauseIcon, title: "Space to pause, softly", body: "Every play and pause fades over 0.4 seconds, so music never stops with a jolt." },
-  { icon: MicIcon, title: "Word-by-word lyrics", body: "Each word fills as it's sung, with a soft blur on the lines around it. Click any line to jump there." },
-  { icon: HeartIcon, title: "Likes that reach Spotify", body: "Heart a song and it's in your Spotify Liked Songs too. Unlike it and it's gone from both." },
-  { icon: SparkleCoverIcon, title: "Animated album covers", body: "Albums with motion artwork come alive in the Now Playing panel. Others keep their cover." },
-  { icon: ExpandIcon, title: "Extended View", body: "Open Now Playing across the window: cover, live lyrics, the artist and their albums, EPs and singles." },
-  { icon: PaletteIcon, title: "Your colors", body: "Soft Dark, soft Light or your own gradient. Adaptive color picks up each song's cover." },
-  { icon: ShuffleSmartIcon, title: "Smart Shuffle", body: "Favorites more often, and songs you just heard don't come straight back." },
-  { icon: PeopleIcon, title: "Find your friends", body: "Look up other listeners and play their favorites and playlists. Your profile can be public or private." },
-  { icon: SyncIcon, title: "Sync or stay local", body: "Use an Echoes account to sync between computers, or a local profile." },
+const DETAILS = [
+  ["Pause without the jolt", "Press Space and the music fades out over 0.4 seconds. Press it again and it fades back in."],
+  ["Hearts that reach Spotify", "Like a song and it's in your Spotify Liked Songs too. Unlike it and it's gone from both."],
+  ["Smart Shuffle", "Plays your favorites more often, and keeps songs you just heard from coming straight back."],
+  ["Playlists of your own", "Give them a cover, a title and a description, and they follow you from computer to computer."],
+  ["Other listeners", "Look people up by name and play from their public favorites and playlists."],
+  ["Proper artist pages", "Monthly listeners, a biography, and albums, EPs and singles each in their own place."],
+  ["Your own colors", "Soft Dark, Soft Light, or a gradient you mix yourself."],
+  ["An account if you want one", "Sign in to sync between computers, or keep a profile that never leaves this one."],
 ];
 
-export function Features() {
+export function Details() {
   return (
-    <section className="relative mx-auto max-w-6xl px-5 py-28 md:py-36">
+    <section className="mx-auto max-w-[1240px] px-5 pt-32 md:pt-44">
       <Reveal>
-        <h2 className="max-w-3xl text-[36px] font-semibold leading-[1.12] tracking-[-0.03em] md:text-[52px]">
-          Small details, <span className="text-white/40">all the way down.</span>
-        </h2>
+        <h2 className="display max-w-[20ch] text-[34px] md:text-[52px]">And the small things you notice later</h2>
       </Reveal>
-      <ul className="mt-14 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-        {FEATURES.map((f, i) => {
-          const Icon = f.icon;
-          return (
-            <Reveal as="li" key={f.title} delay={i * 70}>
-              <div className="feature glass sq h-full p-6" style={{ ["--r" as string]: "24px" }}>
-                <span className="icon-tile sq grid h-11 w-11 place-items-center" style={{ ["--r" as string]: "13px" }}>
-                  <Icon size={20} />
-                </span>
-                <h3 className="mt-5 text-[18px] font-semibold tracking-tight">{f.title}</h3>
-                <p className="mt-2 leading-relaxed text-white/55">{f.body}</p>
-              </div>
-            </Reveal>
-          );
-        })}
-      </ul>
+      <dl className="details mt-12">
+        {DETAILS.map(([t, b]) => <div key={t}><dt>{t}</dt><dd>{b}</dd></div>)}
+      </dl>
     </section>
   );
 }
 
-export function Privacy() {
-  const points = [
-    ["Your keys stay on your computer", "Your Soloist key and Spotify sign-in are kept in your system's secure credential store, never in the app's files or our servers."],
-    ["Secure Spotify sign-in", "Connecting your library uses Spotify's official browser sign-in (PKCE). Echoes never sees your password."],
-    ["One account, one connection", "Each Echoes account keeps its own Spotify sign-in and Soloist pairing. Someone else signing in on the same computer never gets yours."],
-    ["Public or private, your call", "Profiles are public by default: signed-in listeners can find you by name and see your favorites and Echoes playlists, never your email. Switch to Private in Settings and it's closed at once."],
-  ];
+const STEPS = [
+  ["Install Echoes Music", "Download it for your system below and open it. A short guide starts by itself."],
+  ["Pick a profile", "Sign in to sync between computers, or choose a local profile."],
+  ["Connect Spotify", "Your browser opens Spotify's own sign-in page, so Echoes never sees your password. If Spotify doesn't accept your account there, Echoes shows you how to make a free Client ID of your own."],
+  ["Add Spotify Soloist", "Create your personal key at Spotify for Developers, download Soloist, and point Echoes to it. The guide has the links."],
+  ["Pair it once", "Play any song in Spotify on your phone, tap the devices icon and choose Echoes Music. Soloist remembers you after that."],
+];
+
+export function Setup() {
   return (
-    <section id="privacy" className="relative mx-auto max-w-6xl scroll-mt-20 px-5 pb-28 md:pb-36">
-      <div className="glass sq relative overflow-hidden p-8 md:p-14" style={{ ["--r" as string]: "34px" }}>
-        <div className="privacy-glow" aria-hidden="true" />
+    <section id="setup" className="mx-auto max-w-[1240px] -scroll-mt-8 md:-scroll-mt-16 px-5 pt-32 md:pt-44">
+      <div className="setup">
         <Reveal>
-          <p className="flex items-center gap-2 text-[13px] font-semibold uppercase tracking-[0.16em] text-[#b29bff]">
-            <LockIcon size={16} /> Privacy
-          </p>
-          <h2 className="mt-4 max-w-2xl text-[34px] font-semibold leading-[1.12] tracking-[-0.03em] md:text-[46px]">Built to keep your things yours.</h2>
+          <h2 className="display text-[34px] md:text-[52px]">Set up once, then just press play</h2>
+          <div className="prose mt-6">
+            <p>You need <strong>Spotify Premium</strong> and <strong>Spotify Soloist</strong>, a small player from Spotify that each person runs on their own computer.</p>
+          </div>
+          <div className="local-note sq" style={{ ["--r" as string]: "22px" }}>
+            <h3>What 127.0.0.1 means</h3>
+            <p>It&apos;s the address a computer uses for itself. Soloist opens a connection there, Echoes finds it and sends play, pause and skip. Echoes refuses to connect to any other address, so nobody else on your network is part of it.</p>
+            <p>Soloist versions stop working 90 days after they&apos;re built. Echoes tells you when it&apos;s time and links to the new one.</p>
+          </div>
         </Reveal>
-        <div className="mt-10 grid gap-8 md:grid-cols-2">
-          {points.map(([t, b], i) => (
-            <Reveal key={t} delay={i * 90}>
-              <h3 className="text-[17px] font-semibold">{t}</h3>
-              <p className="mt-2 leading-relaxed text-white/55">{b}</p>
-            </Reveal>
+        <ol className="steps">
+          {STEPS.map(([t, b], i) => (
+            <li key={t}><span aria-hidden="true">{i + 1}</span><div><h3>{t}</h3><p>{b}</p></div></li>
           ))}
-        </div>
+        </ol>
       </div>
     </section>
   );
@@ -75,20 +61,19 @@ export function Privacy() {
 
 export function Footer() {
   return (
-    <footer className="border-t border-white/[0.06]">
-      <div className="mx-auto flex max-w-6xl flex-col gap-6 px-5 py-10 text-[13px] text-white/45 md:flex-row md:items-start md:justify-between">
-        <div className="flex items-center gap-2.5 text-white/70">
-          <Logo className="h-6 w-6" />
+    <footer className="mt-20 border-t border-white/10">
+      <div className="mx-auto flex max-w-[1240px] flex-col gap-7 px-5 py-12 text-[14px] text-white/60 md:flex-row md:justify-between">
+        <div className="flex items-center gap-2.5 self-start text-white">
+          <Logo className="h-7 w-7" />
           <span className="font-semibold">Echoes Music</span>
         </div>
         <p className="max-w-xl leading-relaxed">
-          Echoes Music is an independent app and is not affiliated with, endorsed by or sponsored by Spotify. Spotify is a trademark of Spotify AB. Playback
-          needs Spotify Premium and Spotify Soloist. Lyrics in the app come from LRCLIB.
+          Echoes Music is an independent app. It isn&apos;t affiliated with, endorsed by or sponsored by Spotify, Apple or LRCLIB. Spotify is a trademark of
+          Spotify AB. Apple Music is a trademark of Apple Inc.
         </p>
-        <div className="flex gap-5">
-          {REPO_URL && <a className="hover:text-white" href={REPO_URL}>GitHub</a>}
-          <a className="hover:text-white" href="#download">Download</a>
-          <span>© 2026</span>
+        <div className="flex gap-6 self-start">
+          {REPO_URL && <a className="nav-link" href={REPO_URL}>GitHub</a>}
+          {ALL_RELEASES_URL && <a className="nav-link" href={ALL_RELEASES_URL}>Releases</a>}
         </div>
       </div>
     </footer>

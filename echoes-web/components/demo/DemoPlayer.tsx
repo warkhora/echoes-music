@@ -5,7 +5,9 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { DemoEngine } from "./engine";
 import { Cover } from "./Cover";
-import { ARTIST_BIO, SONGS, type LyricLine, type Song } from "./songs";
+import { ARTIST_BIO, SONGS, tintOf, type LyricLine, type Song } from "./songs";
+import { fillWords, Words } from "./Words";
+import { setLevel, setTint } from "@/lib/ambient";
 import { HeartIcon, MicIcon, NextIcon, PauseIcon, PlayIcon, PrevIcon, RepeatIcon, VolumeIcon } from "../icons";
 
 type Tab = "track" | "lyrics" | "queue";
@@ -59,8 +61,13 @@ function Lyrics({ song, engine, playing, onSeek }: { song: Song; engine: DemoEng
   const userScrollAt = useRef(0);
 
   useFrame(playing, () => {
-    const i = lineAt(song.lyrics, engine.position() * 1000 + LEAD_MS);
+    const now = engine.position() * 1000;
+    const i = lineAt(song.lyrics, now + LEAD_MS);
     setActive((prev) => (prev === i ? prev : i));
+    // Each word of the line fills as it's sung.
+    const line = song.lyrics[i];
+    const end = song.lyrics[i + 1]?.timeMs ?? song.durationMs;
+    if (line?.text) fillWords(box.current?.querySelector(`[data-i="${i}"]`), (now - line.timeMs) / (Math.min(end - line.timeMs, 4200) * 0.86));
   });
 
   // Keep the active line in view by scrolling the lyrics box only (never the page).
@@ -87,12 +94,12 @@ function Lyrics({ song, engine, playing, onSeek }: { song: Song; engine: DemoEng
             }}
             className={`lyric ${i === active ? "is-active" : i < active ? "is-past" : ""}`}
           >
-            {l.text || "♪"}
+            {l.text ? <Words text={l.text} /> : "♪"}
           </p>
         ))}
         <div className="h-[40%]" />
       </div>
-      <p className="pt-2 text-center text-[11px] text-white/35">Synced lyrics · click a line to jump to it</p>
+      <p className="pt-2 text-center text-[11px] text-white/55">Click a line to jump to it</p>
     </div>
   );
 }
@@ -111,7 +118,7 @@ function Progress({ engine, song, playing }: { engine: DemoEngine; song: Song; p
     if (now.current && !dragging.current) now.current.textContent = fmt(pos);
   });
   return (
-    <div className="flex w-full items-center gap-2.5 text-[11px] tabular-nums text-white/45">
+    <div className="flex w-full items-center gap-2.5 text-[11px] tabular-nums text-white/60">
       <span ref={now} className="w-8 text-right">0:00</span>
       <input
         ref={range}
@@ -146,7 +153,7 @@ function Fav({ on, onClick, size = 18 }: { on: boolean; onClick: () => void; siz
       aria-pressed={on}
       aria-label={on ? "Remove from Favorites" : "Add to Favorites"}
       title={on ? "Remove from Favorites" : "Add to Favorites"}
-      className={`grid h-8 w-8 place-items-center rounded-full transition-colors ${on ? "text-[#b29bff]" : "text-white/45 hover:text-white"}`}
+      className={`grid h-8 w-8 place-items-center rounded-full transition-colors ${on ? "text-[#b29bff]" : "text-white/60 hover:text-white"}`}
     >
       <HeartIcon size={size} filled={on} />
     </button>
@@ -173,6 +180,7 @@ export function DemoPlayer() {
       const n = (i + SONGS.length) % SONGS.length;
       setIndex(n);
       setHint(false);
+      setTint(tintOf(SONGS[n]));
       void engine.play(SONGS[n], from);
       engine.prefetch(SONGS[(n + 1) % SONGS.length]);
     },
@@ -181,6 +189,7 @@ export function DemoPlayer() {
 
   const toggle = useCallback(() => {
     setHint(false);
+    setTint(tintOf(song));
     engine.toggle(song);
     engine.prefetch(SONGS[(index + 1) % SONGS.length]);
   }, [engine, song, index]);
@@ -195,7 +204,13 @@ export function DemoPlayer() {
 
   // Space plays/pauses while the demo is on screen.
   useEffect(() => {
-    const io = new IntersectionObserver(([e]) => (inView.current = e.isIntersecting && e.intersectionRatio > 0.3), { threshold: [0, 0.3, 0.6] });
+    const io = new IntersectionObserver(
+      ([e]) => {
+        inView.current = e.isIntersecting && e.intersectionRatio > 0.3;
+        if (inView.current) engine.prefetch(SONGS[0]); // so the first play is instant
+      },
+      { threshold: [0, 0.3, 0.6] },
+    );
     if (root.current) io.observe(root.current);
     const onKey = (e: KeyboardEvent) => {
       if (e.code !== "Space" || e.repeat || e.ctrlKey || e.metaKey || e.altKey || !inView.current) return;
@@ -209,10 +224,17 @@ export function DemoPlayer() {
       io.disconnect();
       window.removeEventListener("keydown", onKey);
     };
-  }, [toggle]);
+  }, [engine, toggle]);
 
   // A soft glow that follows the music.
-  useFrame(state.playing, () => root.current?.style.setProperty("--level", engine.loudness().toFixed(3)));
+  useFrame(state.playing, () => {
+    const level = engine.loudness();
+    root.current?.style.setProperty("--level", level.toFixed(3));
+    setLevel(level);
+  });
+  useEffect(() => {
+    if (!state.playing) setLevel(0);
+  }, [state.playing]);
 
   const seekTo = (ms: number) => {
     if (playingThis) void engine.seek(ms / 1000);
@@ -233,8 +255,8 @@ export function DemoPlayer() {
         <span className="h-3 w-3 rounded-full bg-[#ff6f7d]/80" />
         <span className="h-3 w-3 rounded-full bg-[#f5c35b]/80" />
         <span className="h-3 w-3 rounded-full bg-[#5fdc9b]/80" />
-        <span className="ml-3 text-[12px] font-medium text-white/45">Echoes Music · live demo</span>
-        <span className="ml-auto hidden items-center gap-1.5 text-[11.5px] text-white/40 sm:flex">
+        <span className="ml-3 text-[12px] font-medium text-white/60">Echoes Music, live demo</span>
+        <span className="ml-auto hidden items-center gap-1.5 text-[11.5px] text-white/55 sm:flex">
           <kbd className="kbd">Space</kbd> play / pause
         </span>
       </div>
@@ -247,9 +269,9 @@ export function DemoPlayer() {
               {[...SONGS, SONGS[0]].map((s, i) => <Cover key={i} song={s} className="h-full w-full" />)}
             </div>
             <div className="min-w-0 pb-1">
-              <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-white/50">Playlist</p>
+              <p className="text-[13px] font-semibold text-white/60">Playlist</p>
               <h3 className="mt-1 text-[28px] font-bold leading-[1.15] tracking-tight md:text-[34px]">Demo Sessions</h3>
-              <p className="mt-1 text-white/50">3 songs · synthesized live in your browser</p>
+              <p className="mt-1 text-white/50">3 songs, made live in your browser</p>
             </div>
           </div>
 
@@ -277,21 +299,21 @@ export function DemoPlayer() {
                     className={`track-row sq grid cursor-pointer grid-cols-[28px_minmax(0,1fr)_32px_44px] items-center gap-3 px-2 py-1.5 sm:grid-cols-[28px_minmax(0,1.4fr)_minmax(0,1fr)_32px_44px] ${current ? "is-current" : ""}`}
                     style={{ ["--r" as string]: "12px" }}
                   >
-                    <span className="text-center tabular-nums text-white/40">
+                    <span className="text-center tabular-nums text-white/55">
                       {current && state.playing ? <span className="eq" aria-label="Playing"><i /><i /><i /></span> : i + 1}
                     </span>
                     <span className="flex min-w-0 items-center gap-3">
                       <Cover song={s} className="sq h-9 w-9 shrink-0" />
                       <span className="min-w-0">
                         <strong className={`block truncate font-semibold ${current ? "text-[#b29bff]" : ""}`}>{s.title}</strong>
-                        <small className="block truncate text-white/45">{s.artist}</small>
+                        <small className="block truncate text-white/60">{s.artist}</small>
                       </span>
                     </span>
-                    <span className="hidden truncate text-white/45 sm:block">{s.album}</span>
+                    <span className="hidden truncate text-white/60 sm:block">{s.album}</span>
                     <span onClick={(e) => e.stopPropagation()}>
                       <Fav on={favs.has(s.id)} onClick={() => toggleFav(s.id)} size={16} />
                     </span>
-                    <span className="text-right tabular-nums text-white/45">{fmt(s.durationMs / 1000)}</span>
+                    <span className="text-right tabular-nums text-white/60">{fmt(s.durationMs / 1000)}</span>
                   </div>
                 </li>
               );
@@ -341,9 +363,9 @@ export function DemoPlayer() {
                 <Cover song={song} className="sq h-9 w-9 shrink-0" />
                 <span className="min-w-0 flex-1">
                   <strong className="block truncate">{song.title}</strong>
-                  <small className="block truncate text-white/45">{song.artist}</small>
+                  <small className="block truncate text-white/60">{song.artist}</small>
                 </span>
-                <MicIcon size={16} className="mr-1.5 text-white/35" />
+                <MicIcon size={16} className="mr-1.5 text-white/55" />
               </div>
               <Lyrics key={song.id} song={song} engine={engine} playing={playingThis} onSeek={seekTo} />
             </div>
@@ -361,14 +383,14 @@ export function DemoPlayer() {
                       <Cover song={s} className="sq h-10 w-10" />
                       <span className="min-w-0">
                         <strong className={`block truncate ${k === 0 ? "text-[#b29bff]" : ""}`}>{s.title}</strong>
-                        <small className="block truncate text-white/45">{s.album}</small>
+                        <small className="block truncate text-white/60">{s.album}</small>
                       </span>
-                      <span className="text-[11.5px] tabular-nums text-white/40">{fmt(s.durationMs / 1000)}</span>
+                      <span className="text-[11.5px] tabular-nums text-white/55">{fmt(s.durationMs / 1000)}</span>
                     </button>
                   </div>
                 );
               })}
-              <p className="mt-auto pt-2 text-[11.5px] leading-relaxed text-white/35">Click a song to skip to it.</p>
+              <p className="mt-auto pt-2 text-[11.5px] leading-relaxed text-white/55">Click a song to skip to it.</p>
             </div>
           )}
         </aside>

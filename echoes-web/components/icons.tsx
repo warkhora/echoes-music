@@ -95,3 +95,10 @@ export const PaletteIcon = ({ size, ...p }: P) => (
 export const PeopleIcon = ({ size, ...p }: P) => (
   <svg {...base(size)} {...p}><circle cx="9" cy="8.5" r="3.2" /><path d="M3.5 19c.6-3.2 2.8-5 5.5-5s4.9 1.8 5.5 5" /><circle cx="17" cy="9.5" r="2.5" /><path d="M16 14.2c2.3-.3 4.1 1.3 4.6 4.3" /></svg>
 );
+
+export const ChevronIcon = ({ size, ...p }: P) => (
+  <svg {...base(size)} {...p}><path d="m6 9.5 6 6 6-6" /></svg>
+);
+export const GlobeIcon = ({ size, ...p }: P) => (
+  <svg {...base(size)} {...p}><circle cx="12" cy="12" r="8.6" /><path d="M3.6 12h16.8M12 3.4c2.4 2.5 3.6 5.4 3.6 8.6s-1.2 6.1-3.6 8.6c-2.4-2.5-3.6-5.4-3.6-8.6S9.6 5.9 12 3.4Z" /></svg>
+);

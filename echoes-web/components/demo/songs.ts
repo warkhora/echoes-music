@@ -102,3 +102,6 @@ export const SONGS: Song[] = [
 
 export const ARTIST_BIO =
   "Echoes Studio isn't a real band. Every note you hear in this demo is synthesized live in your browser with the Web Audio API: pads, bass, drums and the little lead line that follows the lyrics. Nothing is downloaded, and nothing is sampled. In the real Echoes Music app this card shows the artist's banner, monthly listeners and biography, and the Lyrics tab pulls time-synced lyrics for the song that's playing. Press Space to pause with a soft fade, switch songs from the queue, or click any lyric line to jump to it.";
+
+/** The page colors that go with a song's cover. */
+export const tintOf = (s: Song) => [s.colors[1], s.colors[2], s.colors[1]] as const;

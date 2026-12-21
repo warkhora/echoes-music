@@ -1,12 +1,18 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState, type PointerEvent } from "react";
 import { DemoPlayer } from "./demo/DemoPlayer";
-import { useScrollVars } from "./motion";
+import { useReducedMotion, useScrollVars } from "./motion";
 import { DownloadButton } from "./DownloadButton";
-import { ArrowRightIcon } from "./icons";
 import { Logo } from "./Logo";
-import { useLatestRelease } from "@/lib/useRelease";
+import { startStarfield } from "./starfield";
+import { useReleases } from "@/lib/useRelease";
+
+const LINKS = [
+  ["Features", "#features"],
+  ["Setup", "#setup"],
+  ["Update log", "#updates"],
+];
 
 export function Nav() {
   const [scrolled, setScrolled] = useState(false);
@@ -17,66 +23,73 @@ export function Nav() {
     return () => window.removeEventListener("scroll", on);
   }, []);
   return (
-    <header className={`nav fixed inset-x-0 top-0 z-50 transition-[background,border-color,backdrop-filter] duration-300 ${scrolled ? "is-scrolled" : ""}`}>
-      <nav className="mx-auto flex h-16 max-w-6xl items-center gap-6 px-5" aria-label="Main">
-        <a href="#top" className="flex items-center gap-2.5 font-semibold tracking-tight">
+    <header className={`nav fixed inset-x-0 top-0 z-50 ${scrolled ? "is-scrolled" : ""}`}>
+      <nav className="mx-auto flex h-16 max-w-[1240px] items-center gap-5 px-5" aria-label="Main">
+        <a href="#top" className="flex items-center gap-2.5 font-semibold">
           <Logo className="h-7 w-7" />
-          <span>Echoes Music</span>
+          <span className="max-[380px]:sr-only">Echoes Music</span>
         </a>
-        <div className="ml-auto hidden items-center gap-7 text-sm text-white/65 md:flex">
-          <a className="hover:text-white" href="#demo">Demo</a>
-          <a className="hover:text-white" href="#features">Features</a>
-          <a className="hover:text-white" href="#privacy">Privacy</a>
+        <div className="ml-auto hidden items-center gap-7 text-[15px] text-white/70 md:flex">
+          {LINKS.map(([label, href]) => <a key={href} className="nav-link" href={href}>{label}</a>)}
         </div>
-        <a href="#download" className="btn-glass sq ml-auto px-4 py-2 text-sm font-semibold md:ml-0" style={{ ["--r" as string]: "12px" }}>
-          Download
-        </a>
+        <div className="ml-auto md:ml-2"><DownloadButton size="sm" /></div>
       </nav>
     </header>
   );
 }
 
+function Starfield({ text }: { text: React.RefObject<HTMLElement | null> }) {
+  const canvas = useRef<HTMLCanvasElement>(null);
+  useEffect(() => (canvas.current ? startStarfield(canvas.current, text.current) : undefined), [text]);
+  return <canvas ref={canvas} className="starfield" aria-hidden="true" />;
+}
+
 export function Hero() {
   const stage = useScrollVars<HTMLDivElement>(0.15);
-  const release = useLatestRelease();
-  const version = release.status === "ready" ? `Version ${release.release.version} · ` : "";
-  return (
-    <section id="top" className="relative overflow-hidden pt-36 md:pt-44">
-      <div className="aurora" aria-hidden="true">
-        <span className="blob blob-a" />
-        <span className="blob blob-b" />
-        <span className="blob blob-c" />
-      </div>
+  const text = useRef<HTMLDivElement>(null);
+  const still = useReducedMotion();
+  const { latest } = useReleases();
 
-      <div className="relative mx-auto max-w-4xl px-5 text-center">
-        <p className="chip sq mx-auto inline-flex items-center gap-2 px-3 py-1.5 text-[12.5px] text-white/70" style={{ ["--r" as string]: "999px" }}>
-          <span className="h-1.5 w-1.5 rounded-full bg-[#5fdc9b]" />
-          {version}Free for Windows, macOS and Linux
-        </p>
-        <h1 className="hero-title mt-6 text-[44px] font-semibold leading-[1.06] tracking-[-0.035em] sm:text-[64px] md:text-[80px]">
-          Your music,
-          <br />
-          <span className="text-gradient">with room to breathe.</span>
-        </h1>
-        <p className="mx-auto mt-6 max-w-2xl text-[17px] leading-relaxed text-white/60 md:text-[19px]">
-          Echoes Music is a calm, fast desktop player for your Spotify music. Word-by-word lyrics, animated album covers, Smart Shuffle, and likes and
-          playlists that follow you from computer to computer. For Windows, macOS and Linux.
-        </p>
-        <div className="mt-9 flex flex-col items-center justify-center gap-3 sm:flex-row">
-          <DownloadButton />
-          <a href="#demo" className="btn-glass sq inline-flex items-center gap-2 px-5 py-3.5 font-semibold" style={{ ["--r" as string]: "16px" }}>
-            Try it in your browser <ArrowRightIcon size={17} />
-          </a>
+  // The window leans a little towards the mouse.
+  const lean = (e: PointerEvent<HTMLDivElement>) => {
+    if (still || e.pointerType === "touch") return;
+    const r = e.currentTarget.getBoundingClientRect();
+    e.currentTarget.style.setProperty("--lean-x", ((e.clientX - r.left) / r.width - 0.5).toFixed(3));
+    e.currentTarget.style.setProperty("--lean-y", ((e.clientY - r.top) / r.height - 0.5).toFixed(3));
+  };
+  const straighten = (e: PointerEvent<HTMLDivElement>) => {
+    e.currentTarget.style.setProperty("--lean-x", "0");
+    e.currentTarget.style.setProperty("--lean-y", "0");
+  };
+
+  return (
+    <section id="top" className="hero relative">
+      <Starfield text={text} />
+      <div className="relative z-10 mx-auto max-w-[1240px] px-5">
+        <div ref={text} className="hero-text">
+          <h1 className="hero-title">
+            <span>Your music,</span>
+            {" "}<span>with room</span>
+            {" "}<span className="hero-breathe">to breathe.</span>
+          </h1>
+          <p className="hero-lede">
+            Echoes Music is a calm, fast desktop player for your Spotify library, with lyrics that follow every word, covers that move and a window that takes on
+            the colors of the song.
+          </p>
+          <div className="mt-8 flex flex-wrap items-center gap-3">
+            <DownloadButton />
+            <a href="#demo" className="btn-glass sq px-5 py-3.5 font-semibold" style={{ ["--r" as string]: "16px" }}>Try it here first</a>
+          </div>
+          <p className="mt-5 text-[14px] text-white/55">Free for Windows, macOS and Linux.{latest && ` Latest version: ${latest.version}.`}</p>
         </div>
       </div>
 
-      {/* The demo tilts up into place as you scroll, like a product shot. */}
-      <div id="demo" ref={stage} className="stage relative mx-auto mt-16 max-w-6xl scroll-mt-24 px-3 pb-10 md:mt-20 md:px-5">
+      <div id="demo" ref={stage} className="stage relative mx-auto max-w-6xl scroll-mt-20 px-3 md:px-5" onPointerMove={lean} onPointerLeave={straighten}>
         <div className="stage-inner">
           <DemoPlayer />
         </div>
-        <p className="mt-5 text-center text-[13px] text-white/40">
-          This is a live miniature of the app. The songs are synthesized in your browser, so nothing is streamed from Spotify here.
+        <p className="mx-auto mt-6 max-w-xl text-center text-[14px] text-white/55">
+          A small working copy of the app. Play a song and watch the page change color. The music is made in your browser, so nothing here comes from Spotify.
         </p>
       </div>
     </section>

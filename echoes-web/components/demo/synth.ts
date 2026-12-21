@@ -208,7 +208,7 @@ export async function renderSong(song: Song): Promise<AudioBuffer> {
   const chorusStart = FORM.intro + FORM.verse;
   const outroStart = chorusStart + FORM.chorus;
 
-  for (let b = 0; b < song.bars; b++) {
+  const writeBar = (b: number) => {
     const t = b * bar;
     const chord = song.progression[b % song.progression.length];
     const section = b < verseStart ? "intro" : b < chorusStart ? "verse" : b < outroStart ? "chorus" : "outro";
@@ -260,6 +260,20 @@ export async function renderSong(song: Song): Promise<AudioBuffer> {
         lead(r, t + offset * beat, song.root + 12 + nearRoot(tones[0]) + (tones[tone] - tones[0]), len * beat * 0.92);
       }
     }
+  };
+
+  // Write each bar just before rendering reaches it. With the whole song wired up
+  // from the start, every silent note costs time all the way through.
+  // Firefox can't pause an offline render, so there it's all written up front.
+  const canPause = typeof r.ctx.suspend === "function";
+  for (let b = 0; b < song.bars; b++) {
+    const at = b * bar - 0.1;
+    if (!canPause || at <= 0) writeBar(b);
+    else if (at < seconds)
+      void r.ctx.suspend(at).then(() => {
+        writeBar(b);
+        void r.ctx.resume();
+      });
   }
 
   return r.ctx.startRendering();
