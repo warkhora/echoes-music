@@ -44,6 +44,10 @@ GitHub Release. The release stays a draft until all three platforms have finishe
    `git tag v0.1.0 && git push origin v0.1.0`
    The workflow refuses a tag that doesn't match the version in `tauri.conf.json`.
 
+To build one platform into an existing release (for example when a Mac runner wasn't available),
+open Actions → Release → Run workflow, enter the tag and choose the platform. For the Mac you can
+pick an Apple silicon or an Intel runner; both produce the universal `.dmg`.
+
 The builds aren't code-signed, so Windows SmartScreen and macOS Gatekeeper warn on first launch.
 
 ## Website
