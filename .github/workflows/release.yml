@@ -30,8 +30,8 @@ on:
       mac_runner:
         description: "Mac runner (both make a universal .dmg)"
         type: choice
-        options: [macos-latest, macos-15-intel]
-        default: macos-latest
+        options: [macos-15-intel, macos-latest]
+        default: macos-15-intel
 
 permissions:
   contents: write
@@ -86,7 +86,8 @@ jobs:
         id: matrix
         env:
           PLATFORMS: ${{ github.event.inputs.platforms || 'all' }}
-          MAC_RUNNER: ${{ github.event.inputs.mac_runner || 'macos-latest' }}
+          # Intel by default: Apple silicon runners were often unavailable (Dec 2026).
+          MAC_RUNNER: ${{ github.event.inputs.mac_runner || 'macos-15-intel' }}
         run: |
           matrix=$(jq -cn --arg want "$PLATFORMS" --arg mac "$MAC_RUNNER" '{include: ([
             {key: "windows", name: "Windows", platform: "windows-latest", args: ""},
