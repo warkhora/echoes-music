@@ -7,9 +7,11 @@ import { ArtistLinks, EntityLink } from "../components/Links";
 import { useNav } from "../nav/Navigation";
 import { AlbumCard, Notes, PageHero, PageState, PlayButton, PlaylistArt, PlaylistCard, SmartShuffleButton, SourceBadge, TrackTable, formatCount, formatDate, formatDuration, year } from "./common";
 import { useState } from "react";
-import { playlistUri, useLibrary } from "../library/LibraryProvider";
+import { playlistUri, useLibrary, visibilityOf } from "../library/LibraryProvider";
 import { PlaylistEditor } from "./LibraryPages";
-import { HeartIcon, PlusIcon } from "../components/icons";
+import { HeartIcon, LockIcon, PlusIcon } from "../components/icons";
+import { SpotifyPlaylistVisibility } from "../components/VisibilityToggle";
+import { canShare } from "../social/spotifyPlaylists";
 
 export function usePlaylists() {
   const { mode } = usePlayer();
@@ -34,7 +36,7 @@ function EchoesPlaylistCards() {
         <button key={p.id} className="card sq" onClick={() => navigate({ name: "playlist", uri: playlistUri(p.id) })} title={p.name}>
           <div className="card-art"><PlaylistArt p={p} /></div>
           <strong>{p.name}</strong>
-          <small>{p.description || `${p.tracks.length} ${p.tracks.length === 1 ? "song" : "songs"}`}</small>
+          <small>{visibilityOf(p) === "private" && <span title="Private in Echoes"><LockIcon size={12} className="inline-icon" /> </span>}{p.description || `${p.tracks.length} ${p.tracks.length === 1 ? "song" : "songs"}`}</small>
         </button>
       ))}
       <button className="card sq new-card" onClick={() => setCreating(true)} title="New playlist">
@@ -89,8 +91,11 @@ function SpotifyPlaylistGrid({ data }: { data: NonNullable<ReturnType<typeof use
 export function PlaylistPage({ uri }: { uri: string }) {
   const { data, error, loading, reload } = useMetadata(`playlist:${uri}`, () => metadata.playlist(uri));
   const { playList, playSmart } = usePlayer();
+  // The list of your playlists says which are yours, also when this page was cached before that was known.
+  const listed = usePlaylists().data?.playlists.find((x) => x.uri === uri);
   if (!data) return <PageState loading={loading} error={error} onRetry={reload} />;
   const p = data.playlist;
+  const own = listed ?? p;
   const ctx = { uri: p.uri, name: p.name, playable: data.playableContext };
   const play = (i: number) => playList(data.tracks, i, ctx);
   const count = p.trackCount ?? data.tracks.length;
@@ -107,6 +112,7 @@ export function PlaylistPage({ uri }: { uri: string }) {
         <SmartShuffleButton onClick={() => playSmart(data.tracks, ctx)} disabled={data.tracks.length < 2} />
         <SourceBadge source={data.source} />
       </div>
+      {canShare(own) && <SpotifyPlaylistVisibility p={own} />}
       <Notes notes={data.notes} />
       <TrackTable rows={data.tracks} onPlay={play} emptyText="Nothing from this playlist has played in Echoes Music yet." />
     </div>

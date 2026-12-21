@@ -39,7 +39,12 @@ export interface EchoesPlaylist {
   createdAt: number;
   updatedAt: number;
   deleted: boolean;
+  /** Who sees it on your profile, when the profile is Public. Missing in playlists from before 0.3: Public, as they were. */
+  visibility?: PlaylistVisibility;
 }
+
+export type PlaylistVisibility = "public" | "private";
+export const visibilityOf = (p: Pick<EchoesPlaylist, "visibility">): PlaylistVisibility => p.visibility ?? "public";
 
 export interface LocalProfile {
   name: string;
@@ -115,6 +120,11 @@ function hasContent(d: LibraryData) {
   return Object.values(d.prefs).some((p) => p.pref !== "none") || Object.values(d.playlists).some((p) => !p.deleted);
 }
 
+/** A copy from the cloud without a visibility never undoes the choice this PC knows. */
+function withVisibility(remote: EchoesPlaylist, local: EchoesPlaylist | undefined): EchoesPlaylist {
+  return remote.visibility || !local?.visibility ? remote : { ...remote, visibility: local.visibility };
+}
+
 /** Firestore rejects `undefined`; JSON keeps only what's meant to be saved. */
 const clean = <T,>(v: T): T => JSON.parse(JSON.stringify(v));
 
@@ -140,8 +150,8 @@ interface LibraryValue {
   dislikedCount: number;
   playlists: EchoesPlaylist[];
   playlist: (id: string) => EchoesPlaylist | null;
-  createPlaylist: (init: { name: string; description?: string; cover?: string | null; tracks?: SavedTrack[] }) => string;
-  updatePlaylist: (id: string, patch: Partial<Pick<EchoesPlaylist, "name" | "description" | "cover">>) => void;
+  createPlaylist: (init: { name: string; description?: string; cover?: string | null; tracks?: SavedTrack[]; visibility?: PlaylistVisibility }) => string;
+  updatePlaylist: (id: string, patch: Partial<Pick<EchoesPlaylist, "name" | "description" | "cover" | "visibility">>) => void;
   deletePlaylist: (id: string) => void;
   /** Adds songs not already in the playlist; returns how many were added. */
   addToPlaylist: (id: string, tracks: SavedTrack[]) => number;
@@ -200,6 +210,7 @@ export function LibraryProvider({ uid, children }: { uid: string | null; childre
     const u = uidRef.current;
     if (!u) return;
     if (kind === "trackPrefs" && !syncable(id)) return;
+    setSync("syncing");
     setDoc(doc(db, "users", u, kind, id), clean(value)).then(
       () => {
         setSyncError(null);
@@ -235,6 +246,7 @@ export function LibraryProvider({ uid, children }: { uid: string | null; childre
       localStorage.setItem(importKey, "1");
     }
 
+    const backfilled = new Set<string>();
     const firstLoad = { trackPrefs: true, echoesPlaylists: true };
     const listen = (kind: "trackPrefs" | "echoesPlaylists", onFail: () => void) =>
       onSnapshot(
@@ -247,7 +259,7 @@ export function LibraryProvider({ uid, children }: { uid: string | null; childre
             const merged = { ...cur[field] } as Record<string, { updatedAt: number }>;
             for (const [id, r] of remote) {
               const l = merged[id];
-              if (!l || (r.updatedAt ?? 0) > (l.updatedAt ?? 0)) merged[id] = kind === "echoesPlaylists" ? { ...(r as object), id } as EchoesPlaylist : r;
+              if (!l || (r.updatedAt ?? 0) > (l.updatedAt ?? 0)) merged[id] = kind === "echoesPlaylists" ? withVisibility({ ...(r as object), id } as EchoesPlaylist, l as EchoesPlaylist | undefined) : r;
             }
             return { ...cur, [field]: merged };
           });
@@ -265,7 +277,19 @@ export function LibraryProvider({ uid, children }: { uid: string | null; childre
               }
             }
           }
-          if (!snap.metadata.fromCache) {
+          // Playlists from before 0.3 say nothing about who sees them, and the
+          // rules treat that as Private. Write down that they're Public, as they were.
+          if (kind === "echoesPlaylists" && !snap.metadata.fromCache) {
+            for (const [id, r] of remote as Map<string, unknown> as Map<string, EchoesPlaylist>) {
+              if (r.visibility || r.deleted || backfilled.has(id)) continue;
+              backfilled.add(id);
+              const { id: _id, ...rest } = next.playlists[id];
+              void _id;
+              push(kind, id, { ...rest, visibility: visibilityOf(rest) });
+            }
+          }
+          // (A change of ours that's still on its way isn't synced yet; push() says when it is.)
+          if (!snap.metadata.fromCache && !snap.metadata.hasPendingWrites) {
             setSyncError(null);
             setSync("synced");
           }
@@ -345,10 +369,10 @@ export function LibraryProvider({ uid, children }: { uid: string | null; childre
         const p = data.playlists[id];
         return p && !p.deleted ? p : null;
       },
-      createPlaylist: ({ name, description = "", cover = null, tracks = [] }) => {
+      createPlaylist: ({ name, description = "", cover = null, tracks = [], visibility = "public" }) => {
         const id = crypto.randomUUID().replace(/-/g, "");
         const now = Date.now();
-        savePlaylist({ id, name: name.trim().slice(0, 200) || "New playlist", description: description.slice(0, 1000), cover, tracks: tracks.slice(0, MAX_PLAYLIST_TRACKS), createdAt: now, updatedAt: now, deleted: false });
+        savePlaylist({ id, name: name.trim().slice(0, 200) || "New playlist", description: description.slice(0, 1000), cover, tracks: tracks.slice(0, MAX_PLAYLIST_TRACKS), createdAt: now, updatedAt: now, deleted: false, visibility });
         return id;
       },
       updatePlaylist: (id, patch) => {

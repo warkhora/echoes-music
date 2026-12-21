@@ -3,11 +3,13 @@
 // - Soft Dark (deep charcoal) and soft Light (warm off-white) palettes.
 // - Custom: a 1–4 color gradient behind translucent panels; text goes light
 //   or dark to suit how bright the gradient is.
-// - Adaptive: the panels keep their Light or Dark colors; the background
-//   around them gets a 10% tint of the playing song's cover color, and buttons
-//   take the cover's accent. Both glide to the next song (the variables are
-//   registered with @property in styles.css, so they transition).
-// - Blur off: no frosted glass anywhere (cheaper on older PCs, too).
+// - Every panel is frosted glass over the ambient layer: soft orbs of light
+//   that drift behind the whole window (.ambient in styles.css).
+// - Adaptive: the orbs take the playing song's cover colors and shine
+//   brighter, and buttons take the cover's accent. They glide to the next song
+//   (the variables are registered with @property in styles.css, so they
+//   transition). Otherwise the orbs are a quiet glow in the theme's accent.
+// - Blur off: solid panels, no orbs (crisper, and cheaper on older PCs).
 import { useEffect, useState } from "react";
 import type { Appearance } from "./ui";
 
@@ -24,8 +26,8 @@ const PALETTES: Record<Base, Record<string, string>> = {
     "--line": "rgba(255, 255, 255, 0.07)",
     "--line-strong": "rgba(255, 255, 255, 0.12)",
     "--text": "#eceef3",
-    "--text-2": "#a6a9b6",
-    "--text-3": "#717480",
+    "--text-2": "#b4b7c3",
+    "--text-3": "#8b8e9b",
     "--ink": "#131418",
     "--shade": "0, 0, 0",
   },
@@ -39,8 +41,8 @@ const PALETTES: Record<Base, Record<string, string>> = {
     "--line": "rgba(30, 28, 24, 0.08)",
     "--line-strong": "rgba(30, 28, 24, 0.14)",
     "--text": "#1e1f24",
-    "--text-2": "#585b66",
-    "--text-3": "#8a8c95",
+    "--text-2": "#4c4f59",
+    "--text-3": "#6c6e78",
     "--ink": "#f7f5f1",
     "--shade": "70, 60, 45",
   },
@@ -99,12 +101,16 @@ export function tuneAccent(hex: string, base: Base) {
   return { accent: hslToHex(h, sat, light), accent2: hslToHex(h, sat, base === "dark" ? Math.min(0.82, light + 0.12) : Math.max(0.28, light - 0.08)) };
 }
 
+const MAX_COVER_COLORS = 3;
+
 /**
- * The cover's accent: the most common clearly colored hue (not grays, not
- * near-black or near-white), weighted toward vivid pixels. `pixels` is RGBA.
+ * Up to three clearly colored hues of a cover (not grays, not near-black or
+ * near-white), the most common first, weighted toward vivid pixels. The first
+ * one is the accent; all of them color the ambient orbs. `pixels` is RGBA.
  */
-export function pickAccent(pixels: ArrayLike<number>): string | null {
-  const buckets = new Map<number, { n: number; r: number; g: number; b: number }>();
+export function pickColors(pixels: ArrayLike<number>): string[] {
+  type Bucket = { key: number; n: number; r: number; g: number; b: number };
+  const buckets = new Map<number, Bucket>();
   for (let i = 0; i + 3 < pixels.length; i += 4) {
     if (pixels[i + 3] < 200) continue;
     const rgb: [number, number, number] = [pixels[i], pixels[i + 1], pixels[i + 2]];
@@ -112,21 +118,27 @@ export function pickAccent(pixels: ArrayLike<number>): string | null {
     if (s < 0.25 || l < 0.12 || l > 0.9) continue;
     const key = Math.round(h / 20) % 18;
     const weight = s * (1 - Math.abs(l - 0.5));
-    const bucket = buckets.get(key) ?? { n: 0, r: 0, g: 0, b: 0 };
+    const bucket = buckets.get(key) ?? { key, n: 0, r: 0, g: 0, b: 0 };
     bucket.n += weight;
     bucket.r += rgb[0] * weight;
     bucket.g += rgb[1] * weight;
     bucket.b += rgb[2] * weight;
     buckets.set(key, bucket);
   }
-  let best: { n: number; r: number; g: number; b: number } | null = null;
-  for (const b of buckets.values()) if (!best || b.n > best.n) best = b;
-  if (!best || best.n < 1) return null;
-  return toHex(best.r / best.n, best.g / best.n, best.b / best.n);
+  const ranked = [...buckets.values()].sort((a, b) => b.n - a.n);
+  if (!ranked.length || ranked[0].n < 1) return [];
+  const picked: Bucket[] = [];
+  for (const b of ranked) {
+    // Neighboring hues read as the same color; a few stray pixels don't count.
+    const apart = picked.every((p) => Math.min(Math.abs(p.key - b.key), 18 - Math.abs(p.key - b.key)) >= 2);
+    if (apart && b.n >= ranked[0].n * 0.08) picked.push(b);
+    if (picked.length === MAX_COVER_COLORS) break;
+  }
+  return picked.map((b) => toHex(b.r / b.n, b.g / b.n, b.b / b.n));
 }
 
-/** Reads a cover (scaled down) and picks its accent. Spotify's image host allows this (CORS). */
-export function accentFromImage(url: string): Promise<string | null> {
+/** Reads a cover (scaled down) and picks its colors. Spotify's image host allows this (CORS). */
+export function colorsFromImage(url: string): Promise<string[]> {
   return new Promise((resolve) => {
     const img = new Image();
     img.crossOrigin = "anonymous";
@@ -137,31 +149,43 @@ export function accentFromImage(url: string): Promise<string | null> {
         const canvas = document.createElement("canvas");
         canvas.width = canvas.height = size;
         const ctx = canvas.getContext("2d", { willReadFrequently: true });
-        if (!ctx) return resolve(null);
+        if (!ctx) return resolve([]);
         ctx.drawImage(img, 0, 0, size, size);
-        resolve(pickAccent(ctx.getImageData(0, 0, size, size).data));
+        resolve(pickColors(ctx.getImageData(0, 0, size, size).data));
       } catch {
-        resolve(null);
+        resolve([]);
       }
     };
-    img.onerror = () => resolve(null);
+    img.onerror = () => resolve([]);
     img.src = url;
   });
 }
 
+/** Three colors for the ambient orbs: the cover's own, or close neighbors of its main hue. */
+export function orbColors(colors: string[], base: Base): string[] {
+  const tune = (hex: string, turn = 0) => {
+    const [h, s, l] = rgbToHsl(hexToRgb(hex));
+    const [sat, light] = base === "dark" ? [Math.max(0.55, Math.min(0.92, s)), Math.max(0.42, Math.min(0.56, l))] : [Math.max(0.55, Math.min(0.9, s)), Math.max(0.62, Math.min(0.72, l))];
+    return hslToHex((h + turn + 360) % 360, sat, light);
+  };
+  const [first, second, third] = colors;
+  return [tune(first), second ? tune(second) : tune(first, 30), third ? tune(third) : tune(first, -30)];
+}
+
 // ---------- Applying ----------
 
-/** Sets the theme on <html>. `coverAccent` is the adaptive color (or null). */
-export function applyTheme(a: Appearance, coverAccent: string | null) {
+/** Sets the theme on <html>. `coverColors` are the playing cover's (empty when unknown). */
+export function applyTheme(a: Appearance, coverColors: string[]) {
   const root = document.documentElement;
   const base: Base = a.preset === "custom" ? baseFor(a.colors) : a.preset;
   for (const [k, v] of Object.entries(PALETTES[base])) root.style.setProperty(k, v);
-  const cover = a.adaptive && coverAccent ? coverAccent : DEFAULT_ACCENT[base];
+  const colorsNow = a.adaptive && coverColors.length ? coverColors : [DEFAULT_ACCENT[base]];
+  const cover = colorsNow[0];
   const { accent, accent2 } = tuneAccent(cover, base);
   root.style.setProperty("--accent", accent);
   root.style.setProperty("--accent-2", accent2);
-  // The cover's own color, for the 10% tint behind the panels.
   root.style.setProperty("--cover", cover);
+  orbColors(colorsNow, base).forEach((c, i) => root.style.setProperty(`--orb-${i + 1}`, c));
   const colors = a.colors.length === 1 ? [a.colors[0], a.colors[0]] : a.colors;
   root.style.setProperty("--app-bg", a.preset === "custom" ? `linear-gradient(${a.angle}deg, ${colors.join(", ")})` : "var(--bg)");
   root.style.colorScheme = base;
@@ -173,14 +197,14 @@ export function applyTheme(a: Appearance, coverAccent: string | null) {
 
 /** Keeps the theme applied, following the cover when Adaptive is on. */
 export function useTheme(a: Appearance, coverUrl: string | null) {
-  const [coverAccent, setCoverAccent] = useState<string | null>(null);
+  const [coverColors, setCoverColors] = useState<string[]>([]);
   useEffect(() => {
-    if (!a.adaptive || !coverUrl) return setCoverAccent(null);
+    if (!a.adaptive || !coverUrl) return setCoverColors([]);
     let alive = true;
-    void accentFromImage(coverUrl).then((c) => alive && setCoverAccent(c));
+    void colorsFromImage(coverUrl).then((c) => alive && setCoverColors(c));
     return () => {
       alive = false;
     };
   }, [a.adaptive, coverUrl]);
-  useEffect(() => applyTheme(a, coverAccent), [a, coverAccent]);
+  useEffect(() => applyTheme(a, coverColors), [a, coverColors]);
 }

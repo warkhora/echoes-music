@@ -32,6 +32,29 @@ export interface PlaylistSummary {
   image: string | null;
   owner: string | null;
   trackCount: number | null;
+  /** Public on Spotify (null: unknown, or not relevant). */
+  isPublic?: boolean | null;
+  /** The connected Spotify user owns it. */
+  mine?: boolean;
+}
+
+export interface ArtistSummary {
+  uri: string;
+  name: string;
+  image: string | null;
+}
+
+/** From all of Spotify when it's connected, else from what has played here. */
+export interface SearchResults {
+  tracks: TrackRow[];
+  artists: ArtistSummary[];
+  /** Albums, EPs and compilations. */
+  albums: AlbumSummary[];
+  singles: AlbumSummary[];
+  /** Spotify has more songs than these. */
+  moreTracks: boolean;
+  source: MetaSource;
+  notes: string[];
 }
 
 export interface AlbumSummary {
@@ -159,8 +182,23 @@ export interface ProfileStats {
   totalPlays: number;
   tracksPlayed: number;
   listeningMs: number;
+  /** Days in a row with music. */
+  streakDays: number;
+  playsToday: number;
   topTracks: TrackRow[];
   topArtists: ArtistStat[];
+}
+
+/** Home: your numbers, and what played last (most recent first). */
+export interface Listening {
+  stats: ProfileStats;
+  recent: TrackRow[];
+}
+
+/** "Picked from your listening" on Home. */
+export interface Picks {
+  tracks: TrackRow[];
+  albums: AlbumSummary[];
 }
 
 export const LIKED_SONGS_URI = "spotify:collection:tracks";

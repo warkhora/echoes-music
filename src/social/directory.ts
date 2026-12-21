@@ -4,14 +4,17 @@
 // directory/{uid} with its name, picture and two counts, never its email.
 // Making the profile Private deletes that entry, and the Firestore rules let
 // other accounts read someone's favorites and playlists only while the entry
-// exists, so Private takes effect for everyone at once.
+// exists, so Private takes effect for everyone at once. Each playlist also has
+// its own Public/Private, which the rules check too: only Public ones can be
+// read, or are counted here.
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import {
   collection, deleteDoc, doc, endAt, getDocs, limit, onSnapshot, orderBy, query, serverTimestamp, setDoc, startAt, where,
 } from "firebase/firestore";
 import { db } from "../lib/firebase";
 import { useIdentity } from "../library/identity";
-import { useLibrary, type EchoesPlaylist, type SavedTrack } from "../library/LibraryProvider";
+import { useLibrary, visibilityOf, type EchoesPlaylist, type SavedTrack } from "../library/LibraryProvider";
+import { useSharedPlaylists, type SharedPlaylist } from "./spotifyPlaylists";
 
 export type Visibility = "public" | "private";
 
@@ -86,7 +89,10 @@ export function useDirectorySync(uid: string | null) {
   const photo = me.avatar && me.avatar.length <= MAX_PHOTO_CHARS && /^(https:\/\/|data:image\/(jpeg|png|webp);base64,)/.test(me.avatar) ? me.avatar : null;
   const name = me.name.trim().slice(0, 100) || "Echoes listener";
   const favorites = lib.favorites.length;
-  const playlists = lib.playlists.length;
+  const shared = useSharedPlaylists();
+  const playlists =
+    lib.playlists.filter((p) => visibilityOf(p) === "public").length +
+    (shared.uid === uid ? [...shared.docs.values()].filter((p) => p.visibility === "public").length : 0);
 
   useEffect(() => {
     if (!uid || !visibility) return;
@@ -131,7 +137,7 @@ export type PublicPage =
   | { state: "loading" }
   | { state: "private" }
   | { state: "error"; message: string }
-  | { state: "ok"; profile: PublicProfile; favorites: SavedTrack[]; playlists: EchoesPlaylist[] };
+  | { state: "ok"; profile: PublicProfile; favorites: SavedTrack[]; playlists: EchoesPlaylist[]; spotify: SharedPlaylist[] };
 
 /**
  * Someone's public profile, live: if they make it Private while you're
@@ -141,6 +147,7 @@ export function usePublicProfile(uid: string): PublicPage {
   const [profile, setProfile] = useState<PublicProfile | null | undefined>(undefined);
   const [favorites, setFavorites] = useState<SavedTrack[]>([]);
   const [playlists, setPlaylists] = useState<EchoesPlaylist[]>([]);
+  const [spotify, setSpotify] = useState<SharedPlaylist[]>([]);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -156,6 +163,7 @@ export function usePublicProfile(uid: string): PublicPage {
   useEffect(() => {
     setFavorites([]);
     setPlaylists([]);
+    setSpotify([]);
     if (!listed) return;
     const stopFavs = onSnapshot(
       query(collection(db, "users", uid, "trackPrefs"), where("pref", "==", "favorite"), limit(100)),
@@ -166,18 +174,24 @@ export function usePublicProfile(uid: string): PublicPage {
       () => setFavorites([]),
     );
     const stopLists = onSnapshot(
-      query(collection(db, "users", uid, "echoesPlaylists"), where("deleted", "==", false), limit(50)),
+      query(collection(db, "users", uid, "echoesPlaylists"), where("deleted", "==", false), where("visibility", "==", "public"), limit(50)),
       (snap) => setPlaylists(snap.docs.map((d) => ({ ...(d.data() as Omit<EchoesPlaylist, "id">), id: d.id })).sort((a, b) => b.updatedAt - a.updatedAt)),
       () => setPlaylists([]),
+    );
+    const stopSpotify = onSnapshot(
+      query(collection(db, "users", uid, "spotifyPlaylists"), where("visibility", "==", "public"), limit(200)),
+      (snap) => setSpotify(snap.docs.map((d) => ({ ...(d.data() as Omit<SharedPlaylist, "id">), id: d.id })).sort((a, b) => (a.name ?? "").localeCompare(b.name ?? ""))),
+      () => setSpotify([]),
     );
     return () => {
       stopFavs();
       stopLists();
+      stopSpotify();
     };
   }, [uid, listed]);
 
   if (error) return { state: "error", message: error };
   if (profile === undefined) return { state: "loading" };
   if (profile === null) return { state: "private" };
-  return { state: "ok", profile, favorites, playlists };
+  return { state: "ok", profile, favorites, playlists, spotify };
 }

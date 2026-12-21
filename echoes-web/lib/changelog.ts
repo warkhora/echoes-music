@@ -15,24 +15,30 @@ export interface Notes {
 }
 
 /** The version that brings what's marked "In the next version" on the site. */
-export const NEXT_VERSION = "0.3.0";
-
-export const UPCOMING: Notes = {
-  summary: "Being finished now. It appears in the downloads the moment it's released.",
-  groups: [
-    {
-      title: "Coming",
-      items: [
-        "Soft orbs of light behind frosted glass panels, in the colors of the cover that's playing",
-        "A new Home with a featured playlist, your listening stats and picks from your listening",
-        "Search across all of Spotify: songs, artists, albums and EPs",
-        "A Public or Private switch on each playlist, separate from Spotify's own setting",
-      ],
-    },
-  ],
-};
+export const NEXT_VERSION = "2.1.0";
 
 export const WRITTEN: Record<string, Notes> = {
+  "v2.1.0": {
+    summary: "All of Spotify in one search, a new Home, and playlists only you can see.",
+    groups: [
+      {
+        title: "New",
+        items: [
+          "Search across all of Spotify: songs, artists, albums and EPs",
+          "A new Home with a featured playlist, your listening stats and picks from your listening",
+          "A Public or Private switch on each playlist, separate from Spotify's own setting",
+          "Soft orbs of light behind frosted glass panels, in the colors of the cover that's playing",
+        ],
+      },
+      {
+        title: "Better",
+        items: [
+          "Adaptive color uses up to three colors from the cover, not just one",
+          "Quieter text is easier to read in Soft Dark and Soft Light",
+        ],
+      },
+    ],
+  },
   "v0.2.0": {
     summary: "Extended View, animated covers and people you can find.",
     groups: [
@@ -86,6 +92,12 @@ export const WRITTEN: Record<string, Notes> = {
       },
     ],
   },
+};
+
+/** Shown at the top of the log until NEXT_VERSION is out. */
+export const UPCOMING: Notes = {
+  summary: "Being finished now. It appears in the downloads the moment it's released.",
+  groups: WRITTEN["v2.1.0"].groups,
 };
 
 const plain = (s: string) => s.replace(/\*\*|__/g, "").trim();

@@ -1,16 +1,18 @@
 // Favorites, Echoes playlists (create, edit, delete) and the Profile page.
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { updateProfile } from "firebase/auth";
 import { auth } from "../lib/firebase";
 import { updateDisplayName } from "../lib/db";
 import { useAuth } from "../auth/AuthProvider";
 import { usePlayer } from "../player/PlayerProvider";
 import { useNav } from "../nav/Navigation";
-import { MAX_COVER_CHARS, playlistUri, rowFromSaved, useLibrary, type EchoesPlaylist } from "../library/LibraryProvider";
+import { MAX_COVER_CHARS, playlistUri, rowFromSaved, useLibrary, visibilityOf, type EchoesPlaylist, type PlaylistVisibility } from "../library/LibraryProvider";
 import { useIdentity } from "../library/identity";
 import { metadata, useMetadata } from "../providers/metadata";
 import { CloseIcon, EditIcon, HeartIcon, ImageIcon, TrashIcon } from "../components/icons";
 import { EntityLink } from "../components/Links";
+import { EchoesPlaylistVisibility, VisibilityToggle } from "../components/VisibilityToggle";
 import { PlayButton, PlaylistArt, SmartShuffleButton, TrackTable, formatCount, formatDuration } from "./common";
 
 // ---------- Modal ----------
@@ -23,7 +25,8 @@ export function Dialog({ title, onClose, children, footer, wide }: { title: stri
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
-  return (
+  // On the page itself: inside a glass panel, "fixed" would mean fixed to that panel.
+  return createPortal(
     <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <div className={`modal sq ${wide ? "" : "modal-sm"}`} role="dialog" aria-modal="true" aria-label={title} tabIndex={-1} ref={ref}>
         <button className="icon-btn sq modal-close" onClick={onClose} aria-label="Close"><CloseIcon size={18} /></button>
@@ -31,7 +34,8 @@ export function Dialog({ title, onClose, children, footer, wide }: { title: stri
         {children}
         {footer && <footer className="ob-foot">{footer}</footer>}
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
 
@@ -96,9 +100,10 @@ export function PlaylistEditor({ playlist, onClose, onCreated }: { playlist?: Ec
   const [name, setName] = useState(playlist?.name ?? "");
   const [description, setDescription] = useState(playlist?.description ?? "");
   const [cover, setCover] = useState<string | null>(playlist?.cover ?? null);
+  const [visibility, setVisibility] = useState<PlaylistVisibility>(playlist ? visibilityOf(playlist) : "public");
   const save = () => {
-    if (playlist) lib.updatePlaylist(playlist.id, { name, description, cover });
-    else onCreated?.(lib.createPlaylist({ name: name || `New playlist ${lib.playlists.length + 1}`, description, cover }));
+    if (playlist) lib.updatePlaylist(playlist.id, { name, description, cover, visibility });
+    else onCreated?.(lib.createPlaylist({ name: name || `New playlist ${lib.playlists.length + 1}`, description, cover, visibility }));
     onClose();
   };
   return (
@@ -125,6 +130,10 @@ export function PlaylistEditor({ playlist, onClose, onCreated }: { playlist?: Ec
             <span>Description</span>
             <textarea className="input sq" value={description} maxLength={1000} rows={4} placeholder="Optional" onChange={(e) => setDescription(e.currentTarget.value)} />
           </label>
+          <div className="field">
+            <span>Who can see it on your Echoes profile</span>
+            <VisibilityToggle value={visibility} onChange={setVisibility} />
+          </div>
         </div>
       </div>
       <p className="muted small">Without a picture, the cover is made from the first songs' covers. Echoes playlists live in Echoes (and your Echoes account); they aren't added to Spotify.</p>
@@ -222,6 +231,7 @@ export function EchoesPlaylistPage({ id }: { id: string }) {
         <button className="btn btn-ghost sq" onClick={() => setDeleting(true)}><TrashIcon size={16} /> Delete</button>
         <SyncChip />
       </div>
+      <EchoesPlaylistVisibility p={p} />
       <TrackTable rows={rows} onPlay={(i) => playList(rows, i, ctx)} onRemove={(i) => lib.removeFromPlaylist(p.id, i)} showPlays={false}
         emptyText="Add songs with the ••• menu on any song: Add to playlist." />
       {editing && <PlaylistEditor playlist={p} onClose={() => setEditing(false)} />}

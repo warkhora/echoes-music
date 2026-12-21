@@ -21,6 +21,7 @@ pub mod lrclib;
 pub mod model;
 pub mod motion;
 pub mod observed;
+pub mod picks;
 pub mod releases;
 pub mod spotify_web;
 pub mod wikipedia;
@@ -508,6 +509,8 @@ impl MetadataService {
                 image: p.image.clone(),
                 owner: None,
                 track_count: Some(p.tracks.len() as u32),
+                is_public: None,
+                mine: false,
             })
             .collect();
         playlists.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
@@ -546,6 +549,8 @@ impl MetadataService {
                 image: p.image.clone(),
                 owner: None,
                 track_count: Some(p.tracks.len() as u32),
+                is_public: None,
+                mine: false,
             },
             tracks: o.rows(&p.tracks),
             playable_context: true,
@@ -773,6 +778,61 @@ impl MetadataService {
         stats
     }
 
+    /// Your numbers and what played last, for Home.
+    pub fn listening(&self) -> Listening {
+        let h = self.observed.lock().unwrap();
+        Listening { stats: h.observed.stats(0), recent: h.observed.recent_rows() }
+    }
+
+    /// Songs and albums for "Picked from your listening": from your liked
+    /// songs, your playlists and what has played here, leaning toward the
+    /// artists you play most. Nothing is fetched, so Home opens at once.
+    pub async fn picks(&self) -> picks::Picks {
+        let mut candidates = vec![];
+        if self.web_ready() {
+            let cached = |tail: &str| {
+                self.user_key(tail).and_then(|k| match self.cache.get::<PlaylistPage>(&k, Duration::MAX) {
+                    Hit::Fresh(p) | Hit::Stale(p) => Some(p.tracks),
+                    Hit::Miss => None,
+                })
+            };
+            candidates.extend(cached("web:liked").unwrap_or_default());
+            let lists: Vec<PlaylistSummary> = self
+                .user_key("web:playlists")
+                .and_then(|k| match self.cache.get(&k, Duration::MAX) {
+                    Hit::Fresh(v) | Hit::Stale(v) => Some(v),
+                    Hit::Miss => None,
+                })
+                .unwrap_or_default();
+            for p in lists.iter().filter_map(|p| p.uri.strip_prefix("spotify:playlist:")) {
+                candidates.extend(cached(&format!("web:playlist:{p}")).unwrap_or_default());
+            }
+        }
+        let h = self.observed.lock().unwrap();
+        candidates.extend(h.observed.tracks.values().cloned());
+        h.observed.annotate(&mut candidates);
+        picks::pick(candidates, &h.observed.recent, &chrono::Local::now().date_naive().to_string())
+    }
+
+    // ---------- Search ----------
+
+    /// All of Spotify when it's connected; otherwise what has played here.
+    pub async fn search(&self, text: &str, more: usize) -> Result<SearchResults, String> {
+        let mut notes = vec![];
+        if self.web_ready() {
+            match self.web.search(text, more).await {
+                Ok(mut r) => {
+                    self.annotate(&mut r.tracks);
+                    return Ok(r);
+                }
+                Err(e) if more > 0 => return Err(e),
+                Err(e) => notes.push(format!("Spotify search didn't work, so this is only what has played here. {e}")),
+            }
+        }
+        let h = self.observed.lock().unwrap();
+        Ok(h.observed.search(text, notes))
+    }
+
     // ---------- Spotify connection ----------
 
     pub fn web_status(&self) -> WebStatus {
@@ -786,6 +846,14 @@ impl MetadataService {
         }
         self.prefetch_now.notify_one();
     }
+}
+
+/// What Home shows about your listening.
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct Listening {
+    pub stats: observed::ProfileStats,
+    pub recent: Vec<TrackRow>,
 }
 
 fn lyrics_query(t: &Track) -> lrclib::LyricsQuery {
@@ -853,6 +921,22 @@ pub async fn metadata_lyrics(svc: Svc<'_>, query: lrclib::LyricsQuery) -> Result
 #[tauri::command]
 pub fn metadata_profile_stats(svc: Svc<'_>) -> observed::ProfileStats {
     svc.profile_stats()
+}
+
+#[tauri::command]
+pub fn metadata_listening(svc: Svc<'_>) -> Listening {
+    svc.listening()
+}
+
+#[tauri::command]
+pub async fn metadata_picks(svc: Svc<'_>) -> Result<picks::Picks, String> {
+    Ok(svc.picks().await)
+}
+
+/// `offset` > 0 asks for more songs only.
+#[tauri::command]
+pub async fn metadata_search(svc: Svc<'_>, text: String, offset: usize) -> Result<SearchResults, String> {
+    svc.search(&text, offset).await
 }
 
 #[tauri::command]

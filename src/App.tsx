@@ -10,8 +10,11 @@ import { useUiSettings, useUiSettingsSync } from "./settings/ui";
 import { useTheme } from "./settings/theme";
 import { useSpotifyLikeSync } from "./library/spotifyLikes";
 import { useDirectorySync } from "./social/directory";
+import { useSpotifyPlaylistSync } from "./social/spotifyPlaylists";
 import { UserPage } from "./pages/PeoplePages";
-import { HomeView, LibraryView, SearchView } from "./components/views";
+import { LibraryView } from "./components/views";
+import { HomePage } from "./pages/HomePage";
+import { SearchPage } from "./pages/SearchPage";
 import { SoloistOnboarding } from "./components/SoloistOnboarding";
 import { PlayerProvider, usePlayer } from "./player/PlayerProvider";
 import { useSpaceToPlayPause } from "./player/hooks";
@@ -52,8 +55,15 @@ function ThemeController() {
   const t = snapshot.track;
   useTheme(ui.appearance, t?.coverSmall ?? t?.coverLarge ?? null);
   useSpotifyLikeSync();
-  useDirectorySync(useAuth().user?.uid ?? null);
+  const uid = useAuth().user?.uid ?? null;
+  useSpotifyPlaylistSync(uid);
+  useDirectorySync(uid);
   return null;
+}
+
+/** Soft orbs of light drifting behind the whole window; the glass panels let them through. */
+function Ambient() {
+  return <div className="ambient" aria-hidden="true"><i /><i /><i /><i /><i /></div>;
 }
 
 function UserChip({ onSignIn }: { onSignIn: () => void }) {
@@ -96,9 +106,9 @@ function Center({ onOpenSetup, onRunSetup, onSignIn }: Actions) {
   const { route } = useNav();
   switch (route.name) {
     case "home":
-      return <HomeView />;
+      return <HomePage />;
     case "search":
-      return <SearchView />;
+      return <SearchPage />;
     case "library":
       return <LibraryView />;
     case "playlists":
@@ -248,6 +258,7 @@ function Gate() {
 export default function App() {
   return (
     <AuthProvider>
+      <Ambient />
       <Gate />
     </AuthProvider>
   );

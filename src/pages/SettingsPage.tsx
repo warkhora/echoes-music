@@ -262,7 +262,7 @@ function VisibilitySetting() {
         <strong>Profile visibility</strong>
         <small>
           {visibility === "public"
-            ? "Public: other Echoes listeners can find you by name and see your favorite songs and Echoes playlists. Never your email."
+            ? "Public: other Echoes listeners can find you by name and see your favorite songs and public playlists, including playlists of yours that are public on Spotify. Change any playlist on its own page. Never your email."
             : "Private: nobody else can find you or see your profile. Takes effect right away."}
           {!loaded && " (Not confirmed with the server yet.)"}
         </small>

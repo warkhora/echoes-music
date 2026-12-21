@@ -3,7 +3,7 @@
 // and only ever shown for `mock:` items, labelled as demo.
 import { MOCK_PLAYLISTS, MOCK_TRACKS, mockCover } from "../playback/mock";
 import type { Track } from "../playback/types";
-import type { AlbumPage, AlbumSummary, ArtistPage, PlaylistPage, PlaylistSummary, PlaylistsResult, TrackPage, TrackRow } from "./types";
+import type { AlbumPage, AlbumSummary, ArtistPage, Listening, Picks, PlaylistPage, PlaylistSummary, PlaylistsResult, SearchResults, TrackPage, TrackRow } from "./types";
 
 function hash(s: string) {
   let h = 2166136261;
@@ -138,5 +138,31 @@ export const demo = {
     const t = MOCK_TRACKS.find((x) => x.uri === uri);
     if (!t) throw "That demo song doesn't exist.";
     return { track: rowFromTrack(t), album: t.album ? demo.album(t.album.uri) : null, source: "demo", notes: [] };
+  },
+
+  search(text: string): SearchResults {
+    const needle = text.trim().toLowerCase();
+    const hit = (s: string | undefined) => !!needle && !!s?.toLowerCase().includes(needle);
+    return {
+      tracks: MOCK_TRACKS.filter((t) => hit(t.title) || hit(t.album?.name) || t.artists.some((a) => hit(a.name))).map((t) => rowFromTrack(t)),
+      artists: Object.keys(ARTISTS).filter(hit).map((name) => ({ uri: `mock:artist:${name}`, name, image: demo.artist(`mock:artist:${name}`).image })),
+      albums: albumNames.map(albumSummary).filter((a) => hit(a.name) || a.artists.some((x) => hit(x.name))),
+      singles: [],
+      moreTracks: false,
+      source: "demo",
+      notes: [],
+    };
+  },
+
+  picks(): Picks {
+    return { tracks: MOCK_TRACKS.map((t) => rowFromTrack(t)), albums: albumNames.map(albumSummary) };
+  },
+
+  /** Sample numbers for the browser preview; the app counts real ones. */
+  listening(): Listening {
+    const rows = MOCK_TRACKS.map((t) => rowFromTrack(t));
+    const totalPlays = rows.reduce((n, r) => n + r.yourPlays, 0);
+    const listeningMs = rows.reduce((n, r) => n + r.yourPlays * r.durationMs, 0);
+    return { stats: { totalPlays, tracksPlayed: rows.length, listeningMs, streakDays: 4, playsToday: 6, topTracks: [], topArtists: [] }, recent: rows.slice(3, 8) };
   },
 };

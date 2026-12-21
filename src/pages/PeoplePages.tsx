@@ -6,7 +6,9 @@ import { usePlayer } from "../player/PlayerProvider";
 import { useNav } from "../nav/Navigation";
 import { rowFromSaved, type EchoesPlaylist } from "../library/LibraryProvider";
 import { searchPeople, usePublicProfile, type PublicProfile } from "../social/directory";
-import { PlayButton, PlaylistArt, TrackTable, formatCount } from "./common";
+import { metadata, useMetadata } from "../providers/metadata";
+import type { SharedPlaylist } from "../social/spotifyPlaylists";
+import { Art, PlayButton, PlaylistArt, TrackTable, formatCount } from "./common";
 
 function Avatar({ p, size = "card" }: { p: Pick<PublicProfile, "displayName" | "photoURL">; size?: "card" | "hero" }) {
   return (
@@ -85,6 +87,30 @@ function PublicPlaylist({ p, onBack }: { p: EchoesPlaylist; onBack: () => void }
   );
 }
 
+/** Someone's Spotify playlist: Spotify may not let this account list its songs, but it can still play. */
+function PublicSpotifyPlaylist({ p, onBack }: { p: SharedPlaylist; onBack: () => void }) {
+  const { playList, playUri } = usePlayer();
+  const uri = `spotify:playlist:${p.id}`;
+  const { data, loading } = useMetadata(`playlist:${uri}`, () => metadata.playlist(uri));
+  const rows = data?.source === "spotify" ? data.tracks : [];
+  const ctx = { uri, name: p.name ?? "Playlist", playable: true };
+  return (
+    <section className="public-playlist">
+      <div className="section-head">
+        <h2 className="section-title">{p.name || "Untitled playlist"}</h2>
+        <button className="link-btn" onClick={onBack}>All playlists</button>
+      </div>
+      {p.description && <p className="muted">{p.description}</p>}
+      <div className="page-actions">
+        <PlayButton onClick={() => (rows.length ? playList(rows, 0, ctx) : playUri(uri))} />
+        <span className="muted small">Spotify playlist{p.trackCount != null ? ` · ${formatCount(p.trackCount)} ${p.trackCount === 1 ? "song" : "songs"}` : ""}</span>
+      </div>
+      {rows.length ? <TrackTable rows={rows} onPlay={(i) => playList(rows, i, ctx)} />
+        : <p className="muted small">{loading ? "Loading songs…" : "Spotify only lists a playlist's songs to its owner. You can still play it."}</p>}
+    </section>
+  );
+}
+
 export function UserPage({ uid }: { uid: string }) {
   const page = usePublicProfile(uid);
   const { playList } = usePlayer();
@@ -105,9 +131,10 @@ export function UserPage({ uid }: { uid: string }) {
     );
   }
 
-  const { profile, favorites, playlists } = page;
+  const { profile, favorites, playlists, spotify } = page;
   const favRows = favorites.map(rowFromSaved);
   const shown = playlists.find((p) => p.id === open) ?? null;
+  const shownSpotify = spotify.find((p) => p.id === open) ?? null;
   return (
     <div className="view profile-view">
       <header className="profile-hero sq">
@@ -121,8 +148,10 @@ export function UserPage({ uid }: { uid: string }) {
 
       {shown ? (
         <PublicPlaylist p={shown} onBack={() => setOpen(null)} />
+      ) : shownSpotify ? (
+        <PublicSpotifyPlaylist p={shownSpotify} onBack={() => setOpen(null)} />
       ) : (
-        playlists.length > 0 && (
+        playlists.length + spotify.length > 0 && (
           <section>
             <h2 className="section-title">Playlists</h2>
             <div className="card-grid">
@@ -131,6 +160,13 @@ export function UserPage({ uid }: { uid: string }) {
                   <div className="card-art"><PlaylistArt p={p} /></div>
                   <strong>{p.name || "Untitled playlist"}</strong>
                   <small>{p.tracks.length} {p.tracks.length === 1 ? "song" : "songs"}</small>
+                </button>
+              ))}
+              {spotify.map((p) => (
+                <button key={p.id} className="card sq" onClick={() => setOpen(p.id)} title={p.name}>
+                  <div className="card-art"><Art src={p.image ?? null} size="card" label={p.name} /></div>
+                  <strong>{p.name || "Untitled playlist"}</strong>
+                  <small>{["Spotify", p.trackCount != null ? `${formatCount(p.trackCount)} songs` : null].filter(Boolean).join(" · ")}</small>
                 </button>
               ))}
             </div>

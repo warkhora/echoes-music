@@ -63,6 +63,13 @@ const MAX_PLAYLIST_TRACKS: usize = 3000;
 /// Pages of one list fetched at once.
 const PARALLEL_PAGES: usize = 6;
 const MAX_PLAYLISTS: usize = 200;
+/// Personal-tier page size for search (max 10 per kind since February 2026).
+const SEARCH_PAGE: usize = 10;
+/// Pages asked for at once, so one search shows up to 20 of each kind.
+const SEARCH_PAGES: usize = 2;
+/// Spotify's limits: a query's length, and offset + limit.
+const SEARCH_MAX_CHARS: usize = 250;
+const SEARCH_MAX_OFFSET: usize = 1000;
 
 pub fn redirect_uri(port: u16) -> String {
     format!("http://127.0.0.1:{port}{CALLBACK_PATH}")
@@ -165,6 +172,7 @@ struct Session {
     account: Option<String>,
     access_token: Option<(String, Instant)>,
     user_name: Option<String>,
+    user_id: Option<String>,
 }
 
 impl Session {
@@ -181,6 +189,10 @@ impl Session {
 
     fn user(&self) -> Option<String> {
         self.user_name.clone().filter(|_| self.account.is_some() && self.account == crate::account::active())
+    }
+
+    fn id(&self) -> Option<String> {
+        self.user_id.clone().filter(|_| self.account.is_some() && self.account == crate::account::active())
     }
 
     fn token(&self) -> Option<&(String, Instant)> {
@@ -370,7 +382,17 @@ impl SpotifyWeb {
             return Ok(());
         }
         session.user_name = me["display_name"].as_str().or(me["id"].as_str()).map(String::from);
+        session.user_id = me["id"].as_str().map(String::from);
         Ok(())
+    }
+
+    /// The Spotify user's id, to tell their own playlists from ones they follow.
+    async fn user_id(&self) -> Option<String> {
+        if let Some(id) = self.session.lock().unwrap().id() {
+            return Some(id);
+        }
+        let _ = self.load_user_name().await;
+        self.session.lock().unwrap().id()
     }
 
     async fn access_token(&self, force_refresh: bool) -> Result<String, String> {
@@ -494,7 +516,36 @@ impl SpotifyWeb {
 
     // ---------- Pages ----------
 
+    /// Searches all of Spotify. `more` is an offset for more songs only
+    /// ("Show more"); 0 asks for songs, artists and albums together.
+    pub async fn search(&self, text: &str, more: usize) -> Result<SearchResults, String> {
+        let q: String = text.trim().chars().take(SEARCH_MAX_CHARS).collect();
+        let kinds = if more == 0 { "track,artist,album" } else { "track" };
+        let page = |i: usize| {
+            let offset = more + i * SEARCH_PAGE;
+            let query = [("q", q.clone()), ("type", kinds.to_string()), ("limit", SEARCH_PAGE.to_string()), ("offset", offset.to_string())];
+            async move {
+                if offset + SEARCH_PAGE > SEARCH_MAX_OFFSET {
+                    return Ok(Value::Null);
+                }
+                self.get("/search", &query).await
+            }
+        };
+        let pages: [_; SEARCH_PAGES] = tokio::join!(page(0), page(1)).into();
+        let mut notes = vec![];
+        let mut found = vec![];
+        for (i, p) in pages.into_iter().enumerate() {
+            match p {
+                Ok(v) => found.push(v),
+                Err(e) if i == 0 => return Err(e),
+                Err(e) => notes.push(format!("{PARTIAL_PREFIX}showing the first results. {e}")),
+            }
+        }
+        Ok(search_results(&found, notes))
+    }
+
     pub async fn playlists(&self) -> Result<Vec<PlaylistSummary>, String> {
+        let me = self.user_id().await;
         let (items, _) = self.paged("/me/playlists", &[("limit", "50".into())], None, MAX_PLAYLISTS).await?;
         let liked_total = self.get("/me/tracks", &[("limit", "1".into())]).await.ok().and_then(|v| v["total"].as_u64());
         let mut out = vec![PlaylistSummary {
@@ -504,14 +555,17 @@ impl SpotifyWeb {
             image: None,
             owner: self.session.lock().unwrap().user(),
             track_count: liked_total.map(|t| t as u32),
+            is_public: None,
+            mine: true,
         }];
-        out.extend(items.iter().filter_map(playlist_summary));
+        out.extend(items.iter().filter_map(|v| playlist_summary(v, me.as_deref())));
         Ok(out)
     }
 
     pub async fn playlist(&self, id: &str) -> Result<PlaylistPage, String> {
         let meta = self.get(&format!("/playlists/{id}"), &[]).await?;
-        let summary = playlist_summary(&meta).ok_or("Unexpected playlist data from Spotify.")?;
+        let me = self.user_id().await;
+        let summary = playlist_summary(&meta, me.as_deref()).ok_or("Unexpected playlist data from Spotify.")?;
         let (items, total) = self
             .paged(&format!("/playlists/{id}/items"), &[("limit", "50".into())], None, MAX_PLAYLIST_TRACKS)
             .await?;
@@ -562,6 +616,8 @@ impl SpotifyWeb {
                 image: None,
                 owner: self.session.lock().unwrap().user(),
                 track_count: total.map(|t| t as u32),
+                is_public: None,
+                mine: true,
             },
             tracks,
             playable_context: false,
@@ -774,7 +830,8 @@ pub fn track_row(v: &Value, album: Option<(&EntityRef, Option<&str>)>) -> Option
     })
 }
 
-pub fn playlist_summary(v: &Value) -> Option<PlaylistSummary> {
+/// `me` is the signed-in Spotify user's id.
+pub fn playlist_summary(v: &Value, me: Option<&str>) -> Option<PlaylistSummary> {
     let total = v["items"]["total"].as_u64().or_else(|| v["tracks"]["total"].as_u64());
     Some(PlaylistSummary {
         uri: v["uri"].as_str()?.to_string(),
@@ -783,7 +840,39 @@ pub fn playlist_summary(v: &Value) -> Option<PlaylistSummary> {
         image: best_image(&v["images"]),
         owner: v["owner"]["display_name"].as_str().map(String::from),
         track_count: total.map(|t| t as u32),
+        is_public: v["public"].as_bool(),
+        mine: me.is_some() && v["owner"]["id"].as_str() == me,
     })
+}
+
+fn artist_summary(v: &Value) -> Option<ArtistSummary> {
+    Some(ArtistSummary { uri: v["uri"].as_str()?.to_string(), name: v["name"].as_str().unwrap_or("").to_string(), image: best_image(&v["images"]) })
+}
+
+/// Joins pages of `/search` answers, in Spotify's order, without repeats.
+fn search_results(pages: &[Value], notes: Vec<String>) -> SearchResults {
+    fn all<T>(pages: &[Value], key: &str, parse: impl Fn(&Value) -> Option<T>, uri: impl Fn(&T) -> &str) -> Vec<T> {
+        let mut seen = std::collections::HashSet::new();
+        pages
+            .iter()
+            .filter_map(|p| p[key]["items"].as_array())
+            .flatten()
+            .filter_map(parse)
+            .filter(|t| seen.insert(uri(t).to_string()))
+            .collect()
+    }
+    let mut releases = all(pages, "albums", album_summary, |a| &a.uri);
+    super::releases::mark_eps(&mut releases);
+    let (singles, albums) = releases.into_iter().partition(|a| a.album_type.as_deref() == Some("single"));
+    SearchResults {
+        tracks: all(pages, "tracks", |t| track_row(t, None), |t| &t.uri),
+        artists: all(pages, "artists", artist_summary, |a| &a.uri),
+        albums,
+        singles,
+        more_tracks: pages.last().is_some_and(|p| p["tracks"]["next"].is_string()),
+        source: Source::Spotify,
+        notes,
+    }
 }
 
 pub fn album_summary(v: &Value) -> Option<AlbumSummary> {
@@ -870,11 +959,38 @@ mod tests {
     #[test]
     fn playlist_summary_reads_new_and_old_shapes() {
         let new = json!({"uri":"spotify:playlist:p","name":"Mix","items":{"total":12},"description":"Chill &amp; <a href=\"x\">focus</a>"});
-        let s = playlist_summary(&new).unwrap();
+        let s = playlist_summary(&new, Some("me")).unwrap();
         assert_eq!(s.track_count, Some(12));
         assert_eq!(s.description.as_deref(), Some("Chill & focus"));
         let old = json!({"uri":"spotify:playlist:p","name":"Mix","tracks":{"total":3}});
-        assert_eq!(playlist_summary(&old).unwrap().track_count, Some(3));
+        assert_eq!(playlist_summary(&old, None).unwrap().track_count, Some(3));
         assert!(track_row(&json!({"uri":"spotify:episode:e"}), None).is_none());
+    }
+
+    #[test]
+    fn playlist_visibility_and_owner() {
+        let v = json!({"uri":"spotify:playlist:p","name":"Mix","public":true,"owner":{"id":"me","display_name":"Me"}});
+        let s = playlist_summary(&v, Some("me")).unwrap();
+        assert!(s.mine && s.is_public == Some(true));
+        assert!(!playlist_summary(&v, Some("someone")).unwrap().mine);
+        // An unknown user or a missing `public` never counts as yours or public.
+        let s = playlist_summary(&json!({"uri":"spotify:playlist:p","name":"Mix","public":null}), None).unwrap();
+        assert!(!s.mine && s.is_public.is_none());
+    }
+
+    #[test]
+    fn search_groups_and_joins_pages() {
+        let track = |id: &str| json!({"uri":format!("spotify:track:{id}"),"name":id,"duration_ms":1000});
+        let album = |id: &str, kind: &str, n: u32| json!({"uri":format!("spotify:album:{id}"),"name":id,"album_type":kind,"total_tracks":n});
+        let one = json!({"tracks":{"items":[track("a"),track("b")],"next":"more"},
+            "artists":{"items":[{"uri":"spotify:artist:x","name":"X","images":[{"url":"small","width":160},{"url":"big","width":640}]}]},
+            "albums":{"items":[album("lp","album",12),album("ep","single",5),album("s","single",1)]}});
+        let two = json!({"tracks":{"items":[track("b"),track("c")],"next":null},"artists":{"items":[]},"albums":{"items":[null, album("lp2","album",9)]}});
+        let r = search_results(&[one, two], vec![]);
+        assert_eq!(r.tracks.iter().map(|t| t.title.as_str()).collect::<Vec<_>>(), ["a", "b", "c"]);
+        assert_eq!(r.artists[0].image.as_deref(), Some("big"));
+        assert_eq!(r.albums.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(), ["lp", "ep", "lp2"]);
+        assert_eq!(r.singles.len(), 1);
+        assert!(!r.more_tracks);
     }
 }

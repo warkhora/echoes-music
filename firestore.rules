@@ -164,11 +164,17 @@ service cloud.firestore {
       // Playlists made in Echoes (songs and a small cover image inline)
       match /echoesPlaylists/{playlistId} {
         allow read, delete: if isOwner(uid);
-        // Other accounts see a Public profile's playlists (query where deleted == false).
-        allow read: if isListed(uid) && resource.data.deleted == false;
+        // Other accounts see a Public profile's playlists, and only those that
+        // are Public themselves (query where deleted == false and
+        // visibility == 'public'). No visibility yet counts as Private.
+        allow read: if isListed(uid) && resource.data.deleted == false && resource.data.visibility == 'public';
         allow create, update: if isOwner(uid)
           && playlistId.matches('^[A-Za-z0-9]{8,64}$')
-          && hasExactly(request.resource.data, ['name', 'description', 'cover', 'tracks', 'createdAt', 'updatedAt', 'deleted'])
+          && request.resource.data.keys().hasAll(['name', 'description', 'cover', 'tracks', 'createdAt', 'updatedAt', 'deleted'])
+          && request.resource.data.keys().hasOnly(['name', 'description', 'cover', 'tracks', 'createdAt', 'updatedAt', 'deleted', 'visibility'])
+          && request.resource.data.get('visibility', 'private') in ['public', 'private']
+          // Once chosen, it can't get lost (an older app version doesn't know the field).
+          && (resource == null || !('visibility' in resource.data) || 'visibility' in request.resource.data)
           && str(request.resource.data.name, 0, 200)
           && str(request.resource.data.description, 0, 1000)
           && (request.resource.data.cover == null
@@ -177,6 +183,34 @@ service cloud.firestore {
           && request.resource.data.deleted is bool
           && isClientTime(request.resource.data.createdAt)
           && isClientTime(request.resource.data.updatedAt);
+      }
+
+      // ---------- Spotify playlists on the profile (doc id = Spotify's playlist id) ----------
+      // The app mirrors the user's own playlists that are public on Spotify:
+      // name, picture and song count. `choice` is what the user picked in
+      // Echoes ('spotify' or missing: same as on Spotify), and it always wins:
+      // a playlist set to Private here can't be Public, whatever Spotify says.
+      match /spotifyPlaylists/{playlistId} {
+        function isSharedPlaylist(d) {
+          return d.keys().hasAll(['visibility', 'updatedAt'])
+            && d.keys().hasOnly(['visibility', 'choice', 'name', 'description', 'image', 'trackCount', 'updatedAt'])
+            && d.visibility in ['public', 'private']
+            && d.get('choice', 'spotify') in ['public', 'private', 'spotify']
+            && (d.get('choice', 'spotify') == 'spotify' || d.visibility == d.choice)
+            && (d.visibility == 'private' || 'name' in d)
+            && str(d.get('name', ''), 0, 300)
+            && str(d.get('description', ''), 0, 1000)
+            && (d.get('image', null) == null || (str(d.image, 1, 2048) && d.image.matches('^https://.*')))
+            && (d.get('trackCount', null) == null || (d.trackCount is int && d.trackCount >= 0 && d.trackCount <= 100000))
+            && isClientTime(d.updatedAt);
+        }
+
+        allow read, delete: if isOwner(uid);
+        // Query where visibility == 'public'.
+        allow read: if isListed(uid) && resource.data.visibility == 'public';
+        allow create, update: if isOwner(uid)
+          && playlistId.matches('^[A-Za-z0-9]{8,64}$')
+          && isSharedPlaylist(request.resource.data);
       }
 
       // ---------- Look and feel (Appearance, lyrics style) ----------

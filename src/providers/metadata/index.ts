@@ -6,7 +6,7 @@ import { listen } from "@tauri-apps/api/event";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { inTauri } from "../playback/soloist";
 import { demo } from "./demo";
-import type { AlbumPage, ArtistPage, Lyrics, MonthlyListeners, LyricsQuery, MetadataSettings, PlaylistPage, PlaylistsResult, ProfileStats, TrackPage, WebStatus } from "./types";
+import type { AlbumPage, ArtistPage, Listening, Lyrics, MonthlyListeners, LyricsQuery, MetadataSettings, Picks, PlaylistPage, PlaylistsResult, ProfileStats, SearchResults, TrackPage, WebStatus } from "./types";
 
 const isDemo = (uri: string) => uri.startsWith("mock:");
 const FRESH_MS = 2 * 60_000;
@@ -37,7 +37,12 @@ export const metadata = {
   lyrics: (query: LyricsQuery): Promise<Lyrics> =>
     isDemo(query.uri) ? Promise.resolve({ found: false, instrumental: false, synced: [], plain: null, source: "demo" }) : call("metadata_lyrics", { query }),
   profileStats: (): Promise<ProfileStats> =>
-    inTauri ? invoke<ProfileStats>("metadata_profile_stats") : Promise.resolve({ totalPlays: 0, tracksPlayed: 0, listeningMs: 0, topTracks: [], topArtists: [] }),
+    inTauri ? invoke<ProfileStats>("metadata_profile_stats") : Promise.resolve({ totalPlays: 0, tracksPlayed: 0, listeningMs: 0, streakDays: 0, playsToday: 0, topTracks: [], topArtists: [] }),
+  listening: (): Promise<Listening> => (inTauri ? invoke<Listening>("metadata_listening") : Promise.resolve(demo.listening())),
+  picks: (demoMode: boolean): Promise<Picks> => (demoMode ? Promise.resolve(demo.picks()) : call("metadata_picks")),
+  /** Songs, artists, albums and EPs from all of Spotify; `offset` > 0 asks for more songs only. */
+  search: (text: string, offset = 0): Promise<SearchResults> =>
+    inTauri ? invoke<SearchResults>("metadata_search", { text, offset }) : Promise.resolve(demo.search(text)),
 
   settings: () => call<MetadataSettings>("metadata_settings"),
   saveSettings: (settings: MetadataSettings) => call<void>("metadata_save_settings", { settings }),

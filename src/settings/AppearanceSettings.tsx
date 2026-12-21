@@ -73,14 +73,14 @@ export function AppearanceSettings() {
         <input type="checkbox" checked={a.blur} onChange={(e) => updateUi({ appearance: { blur: e.currentTarget.checked } })} />
         <span>
           <strong>Blur effects</strong>
-          <small className="muted">Frosted glass behind the player bar, panels and dialogs, and the soft blur on lyrics. Turn off for a crisper look or on slower PCs.</small>
+          <small className="muted">Frosted glass panels with soft light drifting behind them, and the soft blur on lyrics. Turn off for solid panels, or on slower PCs.</small>
         </span>
       </label>
       <label className="toggle-row sq">
         <input type="checkbox" checked={a.adaptive} onChange={(e) => updateUi({ appearance: { adaptive: e.currentTarget.checked } })} />
         <span>
           <strong>Adaptive color</strong>
-          <small className="muted">Tints the background around the panels (10%) and the buttons with the playing song's cover color, gliding to the next song's. The panels keep your Light or Dark colors.</small>
+          <small className="muted">The light behind the glass and the buttons take the playing song's cover colors, gliding to the next song's. Text keeps your Light or Dark colors.</small>
         </span>
       </label>
     </div>

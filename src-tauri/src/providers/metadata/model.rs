@@ -49,6 +49,12 @@ pub struct PlaylistSummary {
     pub image: Option<String>,
     pub owner: Option<String>,
     pub track_count: Option<u32>,
+    /// Whether it's public on Spotify (None: unknown, or not relevant).
+    #[serde(default)]
+    pub is_public: Option<bool>,
+    /// The signed-in Spotify user owns it.
+    #[serde(default)]
+    pub mine: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
@@ -122,6 +128,30 @@ pub struct ArtistPage {
 pub struct TrackPage {
     pub track: TrackRow,
     pub album: Option<AlbumPage>,
+    pub source: Source,
+    pub notes: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ArtistSummary {
+    pub uri: String,
+    pub name: String,
+    pub image: Option<String>,
+}
+
+/// Search results, grouped. From all of Spotify when it's connected, else
+/// from what has played in Echoes Music.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchResults {
+    pub tracks: Vec<TrackRow>,
+    pub artists: Vec<ArtistSummary>,
+    /// Albums, EPs and compilations.
+    pub albums: Vec<AlbumSummary>,
+    pub singles: Vec<AlbumSummary>,
+    /// Spotify has more songs than these.
+    pub more_tracks: bool,
     pub source: Source,
     pub notes: Vec<String>,
 }

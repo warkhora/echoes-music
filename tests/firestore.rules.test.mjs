@@ -1,4 +1,8 @@
 // Run with: npm run test:rules   (starts the Firestore emulator, needs Java)
+// If Java says "Unable to establish loopback connection" on Windows, give it a
+// short folder for its sockets first, for example:
+//   $env:JAVA_TOOL_OPTIONS = "-Djdk.net.unixdomain.tmpdir=C:\\Users\\Public"
+import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test, before, after, beforeEach } from "node:test";
 import {
@@ -114,7 +118,7 @@ test("old-app collections are locked", async () => {
 
 const saved = { uri: "spotify:track:abc123", title: "Song", artists: [{ uri: "spotify:artist:x", name: "Artist" }], album: null, image: null, durationMs: 180000 };
 const pref = (p = "favorite") => ({ pref: p, track: saved, updatedAt: Date.now() });
-const pl = () => ({ name: "Road trip", description: "", cover: null, tracks: [saved], createdAt: Date.now(), updatedAt: Date.now(), deleted: false });
+const pl = () => ({ name: "Road trip", description: "", cover: null, tracks: [saved], createdAt: Date.now(), updatedAt: Date.now(), deleted: false, visibility: "public" });
 
 test("track prefs: owner only, id must be the song's uri", async () => {
   const db = as(ALICE);
@@ -138,6 +142,7 @@ test("echoes playlists: owner only, validated, cover must be a jpeg data url", a
   await assertFails(getDoc(doc(as(BOB), "users", ALICE, "echoesPlaylists", "a1b2c3d4e5f6")));
   await assertFails(setDoc(ref, { ...pl(), cover: "https://example.com/x.png" }));
   await assertFails(setDoc(ref, { ...pl(), owner: "bob" }));
+  await assertFails(setDoc(ref, { ...pl(), visibility: "friends" }));
   await assertFails(setDoc(ref, { ...pl(), tracks: Array.from({ length: 1001 }, () => saved) }));
   await assertFails(setDoc(doc(db, "users", ALICE, "echoesPlaylists", "short"), pl()));
 });
@@ -189,7 +194,7 @@ test("public profile: others see favorites and playlists only while listed", asy
   await setDoc(doc(alice, "users", ALICE, "trackPrefs", saved.uri), pref());
   await setDoc(doc(alice, "users", ALICE, "echoesPlaylists", "a1b2c3d4e5f6"), pl());
   const favs = (db) => getDocs(query(collection(db, "users", ALICE, "trackPrefs"), where("pref", "==", "favorite"), limit(100)));
-  const lists = (db) => getDocs(query(collection(db, "users", ALICE, "echoesPlaylists"), where("deleted", "==", false), limit(50)));
+  const lists = (db) => getDocs(query(collection(db, "users", ALICE, "echoesPlaylists"), where("deleted", "==", false), where("visibility", "==", "public"), limit(50)));
 
   // Not listed (Private, or never published): closed.
   await assertFails(favs(bob));
@@ -208,6 +213,72 @@ test("public profile: others see favorites and playlists only while listed", asy
   await deleteDoc(doc(alice, "directory", ALICE));
   await assertFails(favs(bob));
   await assertFails(lists(bob));
+});
+
+test("a private Echoes playlist is closed to others, even on a public profile", async () => {
+  const alice = as(ALICE);
+  const bob = as(BOB);
+  const id = "a1b2c3d4e5f6";
+  const ref = (db, i = id) => doc(db, "users", ALICE, "echoesPlaylists", i);
+  const seen = async () => (await getDocs(query(collection(bob, "users", ALICE, "echoesPlaylists"), where("deleted", "==", false), where("visibility", "==", "public"), limit(50)))).docs.map((d) => d.id);
+  await setDoc(doc(alice, "directory", ALICE), listing());
+  await assertSucceeds(setDoc(ref(alice), pl()));
+  await assertSucceeds(setDoc(ref(alice, "privateone1"), { ...pl(), visibility: "private" }));
+  assert.deepEqual(await seen(), [id]);
+  await assertSucceeds(getDoc(ref(bob)));
+  await assertFails(getDoc(ref(bob, "privateone1")));
+  // Asking for everything, or for the private ones, is refused.
+  await assertFails(getDocs(query(collection(bob, "users", ALICE, "echoesPlaylists"), where("deleted", "==", false), limit(50))));
+  await assertFails(getDocs(query(collection(bob, "users", ALICE, "echoesPlaylists"), where("visibility", "==", "private"), limit(50))));
+
+  // Set to Private: gone at once.
+  await assertSucceeds(setDoc(ref(alice), { ...pl(), visibility: "private" }));
+  await assertFails(getDoc(ref(bob)));
+  assert.deepEqual(await seen(), []);
+  await assertSucceeds(getDoc(ref(alice)));
+
+  // An older app version (no visibility) can create a playlist, which stays
+  // closed, but can't wipe a choice that was made.
+  const { visibility: _v, ...old } = pl();
+  await assertFails(setDoc(ref(alice), old));
+  await assertSucceeds(setDoc(ref(alice, "fromoldapp1"), old));
+  await assertFails(getDoc(ref(bob, "fromoldapp1")));
+});
+
+test("Spotify playlists: mirrored when public, and Private in Echoes always wins", async () => {
+  const alice = as(ALICE);
+  const bob = as(BOB);
+  const id = "37i9dQZF1DX0XUsuxWHRQd";
+  const ref = (db) => doc(db, "users", ALICE, "spotifyPlaylists", id);
+  const info = { name: "Road trip", description: "", image: "https://i.scdn.co/image/x", trackCount: 12, updatedAt: Date.now() };
+  const list = (db) => getDocs(query(collection(db, "users", ALICE, "spotifyPlaylists"), where("visibility", "==", "public"), limit(100)));
+
+  await assertSucceeds(setDoc(ref(alice), { ...info, visibility: "public" }, { merge: true }));
+  await assertFails(getDoc(ref(bob))); // profile not public
+  await setDoc(doc(alice, "directory", ALICE), listing());
+  await assertSucceeds(getDoc(ref(bob)));
+  assert.equal((await list(bob)).size, 1);
+
+  // The user picks Private in Echoes, while it's still public on Spotify.
+  await assertSucceeds(setDoc(ref(alice), { choice: "private", visibility: "private", updatedAt: Date.now() }, { merge: true }));
+  await assertFails(getDoc(ref(bob)));
+  assert.equal((await list(bob)).size, 0);
+  await assertFails(getDocs(query(collection(bob, "users", ALICE, "spotifyPlaylists"), limit(100))));
+  // Mirroring from Spotify (say, from another PC that hasn't heard) can't reopen it.
+  await assertFails(setDoc(ref(alice), { ...info, visibility: "public" }, { merge: true }));
+  await assertFails(getDoc(ref(bob)));
+
+  // Public here, private on Spotify, and back to following Spotify.
+  await assertSucceeds(setDoc(ref(alice), { choice: "public", visibility: "public", updatedAt: Date.now() }, { merge: true }));
+  await assertFails(setDoc(ref(alice), { visibility: "private", updatedAt: Date.now() }, { merge: true }));
+  await assertSucceeds(setDoc(ref(alice), { choice: "spotify", visibility: "private", updatedAt: Date.now() }, { merge: true }));
+  await assertFails(getDoc(ref(bob)));
+
+  // Only the owner writes, and only this shape.
+  await assertFails(setDoc(ref(bob), { ...info, visibility: "public" }));
+  await assertFails(setDoc(ref(alice), { ...info, visibility: "public", email: "a@example.com" }));
+  await assertFails(setDoc(ref(alice), { ...info, visibility: "public", image: "javascript:alert(1)" }));
+  await assertFails(setDoc(ref(alice), { visibility: "public", updatedAt: Date.now() }));
 });
 
 test("privacy setting: owner only, public or private", async () => {
