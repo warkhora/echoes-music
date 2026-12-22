@@ -15,9 +15,43 @@ export interface Notes {
 }
 
 /** The version that brings what's marked "In the next version" on the site. */
-export const NEXT_VERSION = "2.1.0";
+export const NEXT_VERSION = "2.3.0";
 
 export const WRITTEN: Record<string, Notes> = {
+  "v2.3.0": {
+    summary: "Echoes Wrapped, and songs that always play in order.",
+    groups: [
+      {
+        title: "New",
+        items: [
+          "Echoes Wrapped: your listening time, top artists and songs, genres, streaks and busiest hours, with pictures to save and share",
+          "Your top artists on Home, saved albums and followed artists in Library, and your own numbers on artist pages",
+        ],
+      },
+      {
+        title: "Better",
+        items: ["A clear Visualizer button at the top right of Extended View", "What you play on other devices can count too, when Spotify is connected"],
+      },
+      {
+        title: "Fixed",
+        items: ["Songs play in the order of your playlist, album or queue", "Keep playing only picks a song after your last one, and never one you already have or just heard"],
+      },
+    ],
+  },
+  "v2.2.0": {
+    summary: "Updates inside the app, a visualizer and Echoes' own recommendations.",
+    groups: [
+      {
+        title: "New",
+        items: [
+          "Signed updates inside the app, with Later to wait up to 48 hours",
+          "A 3D visualizer in Extended View, in the colors of the cover",
+          "Recommendations by artist, genre and tempo, and Keep playing when the music runs out",
+        ],
+      },
+      { title: "Better", items: ["Add songs to your own Spotify playlists from any song's menu, and remove them again"] },
+    ],
+  },
   "v2.1.0": {
     summary: "All of Spotify in one search, a new Home, and playlists only you can see.",
     groups: [
@@ -97,7 +131,7 @@ export const WRITTEN: Record<string, Notes> = {
 /** Shown at the top of the log until NEXT_VERSION is out. */
 export const UPCOMING: Notes = {
   summary: "Being finished now. It appears in the downloads the moment it's released.",
-  groups: WRITTEN["v2.1.0"].groups,
+  groups: WRITTEN[`v${NEXT_VERSION}`].groups,
 };
 
 const plain = (s: string) => s.replace(/\*\*|__/g, "").trim();

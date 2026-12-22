@@ -9,7 +9,7 @@ const archivo = Archivo({ variable: "--font-archivo", subsets: ["latin", "latin-
 
 const title = "Echoes Music: your music, with room to breathe";
 const description =
-  "A calm, fast desktop player for your Spotify library, with word-by-word lyrics, animated album covers and a window that takes on the colors of the song. Free for Windows, macOS and Linux.";
+  "A calm, fast desktop player for your Spotify library, with word-by-word lyrics, animated covers, colors from the song and Echoes Wrapped, your own listening stats. Free for Windows, macOS and Linux.";
 
 export const metadata: Metadata = {
   metadataBase: new URL(SITE_URL),

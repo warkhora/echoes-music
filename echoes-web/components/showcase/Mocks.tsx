@@ -29,9 +29,10 @@ const Bars = ({ widths }: { widths: number[] }) => widths.map((w, i) => <span ke
 
 export function ExtendedMock() {
   const [wide, setWide] = useState(false);
+  const [viz, setViz] = useState(false);
   return (
     <div className="mock">
-      <div className={`mini ${wide ? "is-wide" : ""}`}>
+      <div className={`mini ${wide ? "is-wide" : ""} ${wide && viz ? "is-viz" : ""}`}>
         <div className="mini-side"><Logo className="h-6 w-6" /><Bars widths={[80, 64, 72, 50]} /></div>
         <div className="mini-main">
           <div className="mini-hero"><Cover song={PAPER} className="sq h-14 w-14 shrink-0" /><span><strong>Demo Sessions</strong><small>3 songs</small></span></div>
@@ -45,10 +46,99 @@ export function ExtendedMock() {
             <div className="mini-albums">{SONGS.map((s) => <Cover key={s.id} song={s} className="sq" />)}</div>
           </div>
         </div>
+        <svg className="mini-viz" viewBox="0 0 400 240" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+          {Array.from({ length: 15 }, (_, i) => <ellipse key={i} cx="200" cy="140" rx={16 + i * 20} ry={(16 + i * 20) * 0.36} style={{ ["--i" as string]: i }} />)}
+        </svg>
+        <button type="button" className="mini-pill" inert={!wide} aria-pressed={viz} onClick={() => setViz(!viz)}>
+          <span aria-hidden="true"><i /><i /><i /><i /></span> {viz ? "Exit visualizer" : "Visualizer"}
+        </button>
       </div>
       <button className="btn-glass sq mock-action" style={r(13)} aria-pressed={wide} onClick={() => setWide(!wide)}>
         <ExpandIcon size={17} /> {wide ? "Close Extended View" : "Open Extended View"}
       </button>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+
+// A made-up listener. Hours run from midnight.
+const DAY = [2, 1, 0, 0, 0, 0, 1, 5, 9, 6, 4, 4, 6, 5, 4, 7, 9, 11, 10, 12, 16, 19, 14, 6];
+const PERIODS = {
+  week: { text: "This week", total: "6 hr 12 min", streak: "4 days in a row", plays: [14, 11, 6], shift: 0 },
+  month: { text: "This month", total: "27 hr 40 min", streak: "11 days in a row", plays: [52, 47, 31], shift: 1 },
+  year: { text: "This year", total: "318 hr", streak: "34 days in a row", plays: [410, 296, 268], shift: 2 },
+};
+type Period = keyof typeof PERIODS;
+
+export function WrappedMock() {
+  const [period, setPeriod] = useState<Period>("month");
+  const p = PERIODS[period];
+  const hours = DAY.map((h, i) => (h + DAY[(i + p.shift * 2) % 24]) / 2);
+  const top = Math.max(...hours);
+  const busiest = hours.indexOf(top);
+  const songs = SONGS.map((_, i) => SONGS[(i + p.shift) % SONGS.length]);
+  return (
+    <div className="mock">
+      <div className="wrap sq" style={r(26)} aria-live="polite">
+        <div className="wrap-total"><p>{p.text}</p><strong>{p.total}</strong><p>{p.streak}</p></div>
+        <div className="wrap-clock">
+          <svg viewBox="0 0 200 200" aria-hidden="true">
+            <circle cx="100" cy="100" r="52" /><circle cx="100" cy="100" r="92" />
+            {hours.map((h, i) => <line key={i} className={i === busiest ? "is-top" : ""} x1="100" x2="100" y1="46" y2="4" transform={`rotate(${i * 15 + 7.5} 100 100)`} style={{ ["--len" as string]: `${(h / top) * 40}px` }} />)}
+          </svg>
+          <span><strong>{busiest}:00</strong><small>Busiest hour</small></span>
+        </div>
+        <ol className="wrap-songs">
+          {songs.map((s, i) => (
+            <li key={s.id}>
+              <Cover song={s} className="sq h-9 w-9 shrink-0" />
+              <span><strong>{s.title}</strong><i style={{ width: `${(p.plays[i] / p.plays[0]) * 100}%` }} /></span>
+              <small>{p.plays[i]} plays</small>
+            </li>
+          ))}
+        </ol>
+      </div>
+      <div className="mock-action"><Segmented label="Period" value={period} options={[["week", "Week"], ["month", "Month"], ["year", "Year"]]} onChange={setPeriod} /></div>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+
+const ORDER = [
+  { song: HARBOR, title: "Glass Harbor", from: "Late drives" },
+  { song: BLOOM, title: "Warm Static", from: "Added by you" },
+  { song: PAPER, title: "Northern Line", from: "Late drives" },
+  { song: HARBOR, title: "Last Train Home", from: "Late drives, last song" },
+];
+const PICK = { song: BLOOM, title: "Slow Tide", from: "Picked by Echoes" };
+
+export function OrderMock() {
+  const [at, setAt] = useState(0);
+  const [keep, setKeep] = useState(true);
+  const rows = keep ? [...ORDER, PICK] : ORDER;
+  const over = at >= rows.length;
+  const next = () => setAt(over || (keep && at === rows.length - 1) ? 0 : at + 1);
+  return (
+    <div className="mock">
+      <div className="order sq" style={r(24)}>
+        <ol>
+          {rows.map((s, i) => (
+            <li key={s.title} className={i === at ? "is-now" : i < at ? "is-done" : ""} aria-current={i === at || undefined}>
+              <Cover song={s.song} className="sq h-10 w-10 shrink-0" />
+              <span><strong>{s.title}</strong><small>{s.from}</small></span>
+              {i === at && <span className="local-eq order-eq" aria-hidden="true"><i /><i /><i /><i /></span>}
+            </li>
+          ))}
+        </ol>
+        <p role="status">{over ? "The list is over, and so is the music." : `Playing ${rows[at].title}`}</p>
+        <label>
+          <span>Keep playing when the music runs out</span>
+          <button type="button" className="switch" role="switch" aria-checked={keep} onClick={() => { setKeep(!keep); setAt(Math.min(at, ORDER.length - 1)); }}><i /></button>
+        </label>
+      </div>
+      <button className="btn-glass sq mock-action" style={r(13)} onClick={next}>{over || (keep && at === rows.length - 1) ? "Start again" : "Finish this song"}</button>
     </div>
   );
 }

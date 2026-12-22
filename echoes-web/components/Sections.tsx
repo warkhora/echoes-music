@@ -3,6 +3,10 @@ import { Logo } from "./Logo";
 import { ALL_RELEASES_URL, REPO_URL } from "@/lib/site";
 
 const DETAILS = [
+  ["Updates that wait for you", "Echoes tells you about a new version, checks its signature and installs it. Not now? Choose Later for up to 48 hours."],
+  ["Your Spotify, up front", "The artists you play most are on Home, and your saved albums and followed artists are in Library."],
+  ["You and the artist", "An artist's page shows how often you've played them, where they rank for you and which of their songs you like."],
+  ["Songs you don't have yet", "Recommendations by artist, genre and tempo, worked out by Echoes itself."],
   ["Pause without the jolt", "Press Space and the music fades out over 0.4 seconds. Press it again and it fades back in."],
   ["Hearts that reach Spotify", "Like a song and it's in your Spotify Liked Songs too. Unlike it and it's gone from both."],
   ["Smart Shuffle", "Plays your favorites more often, and keeps songs you just heard from coming straight back."],

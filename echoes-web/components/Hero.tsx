@@ -73,14 +73,14 @@ export function Hero() {
             {" "}<span className="hero-breathe">to breathe.</span>
           </h1>
           <p className="hero-lede">
-            Echoes Music is a calm, fast desktop player for your Spotify library, with lyrics that follow every word, covers that move and a window that takes on
-            the colors of the song.
+            Echoes Music is a calm, fast desktop player for your Spotify library, with lyrics that follow every word, a window that takes on the colors of the song
+            and your own listening stats, any day of the year.
           </p>
           <div className="mt-8 flex flex-wrap items-center gap-3">
             <DownloadButton />
             <a href="#demo" className="btn-glass sq px-5 py-3.5 font-semibold" style={{ ["--r" as string]: "16px" }}>Try it here first</a>
           </div>
-          <p className="mt-5 text-[14px] text-white/55">Free for Windows, macOS and Linux.{latest && ` Latest version: ${latest.version}.`}</p>
+          <p className="mt-5 text-[14px] text-white/55">Free for Windows, macOS and Linux.{latest && <> Latest version: {latest.version}. <a className="text-link" href="#updates">See what&apos;s new</a></>}</p>
         </div>
       </div>
 
