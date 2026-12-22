@@ -13,7 +13,7 @@ import { ArtistLinks, EntityLink } from "./Links";
 import { LyricsView } from "./Lyrics";
 import { MotionCover } from "./MotionCover";
 import { FavoriteButton, TrackMenu } from "./TrackActions";
-import { ChevronRightIcon, CollapseIcon, EchoIcon } from "./icons";
+import { ChevronRightIcon, CollapseIcon } from "./icons";
 import type { AlbumSummary } from "../providers/metadata/types";
 
 const BIO_CHARS = 520;
@@ -57,8 +57,9 @@ export function ExtendedView({ onClose }: { onClose: () => void }) {
           {snapshot.context?.name ? <>Playing from <EntityLink uri={snapshot.context.uri} title={snapshot.context.name}>{snapshot.context.name}</EntityLink></> : "Now Playing"}
         </span>
         <span className="ext-head-actions">
-          <button className={`icon-btn sq ${visualizer ? "on" : ""}`} onClick={toggleVisualizer} aria-pressed={visualizer} aria-label="Visualizer" title={visualizer ? "Hide the visualizer" : "Show the visualizer"}>
-            <EchoIcon size={19} />
+          <button className={`viz-pill ${visualizer ? "on" : ""}`} onClick={toggleVisualizer} title={visualizer ? "Back to the song, lyrics and artist" : "See the music move"}>
+            <span className={`viz-bars ${isPlaying ? "moving" : ""}`} aria-hidden="true"><i /><i /><i /><i /></span>
+            {visualizer ? "Exit visualizer" : "Visualizer"}
           </button>
           <button className="icon-btn sq" onClick={onClose} aria-label="Close extended view" title="Close extended view">
             <CollapseIcon size={18} />

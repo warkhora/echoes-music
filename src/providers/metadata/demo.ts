@@ -3,7 +3,7 @@
 // and only ever shown for `mock:` items, labelled as demo.
 import { MOCK_PLAYLISTS, MOCK_TRACKS, mockCover } from "../playback/mock";
 import type { Track } from "../playback/types";
-import type { AlbumPage, AlbumSummary, ArtistPage, Listening, Picks, PlaylistPage, PlaylistSummary, PlaylistsResult, SearchResults, TrackPage, TrackRow, Recommendations, RecommendRequest } from "./types";
+import type { ArtistAndYou, GenreShare, SpotifyTopLists, Wrapped, WrappedPeriod, AlbumPage, AlbumSummary, ArtistPage, Listening, Picks, PlaylistPage, PlaylistSummary, PlaylistsResult, SearchResults, TrackPage, TrackRow, Recommendations, RecommendRequest } from "./types";
 
 function hash(s: string) {
   let h = 2166136261;
@@ -163,6 +163,49 @@ export const demo = {
 
   picks(): Picks {
     return { tracks: MOCK_TRACKS.map((t) => rowFromTrack(t)), albums: albumNames.map(albumSummary) };
+  },
+
+  artistAndYou(uri: string): ArtistAndYou {
+    const songs = MOCK_TRACKS.filter((t) => t.artists.some((a) => a.uri === uri)).map((t) => rowFromTrack(t));
+    return { plays: songs.reduce((n, s) => n + s.yourPlays, 0), ms: songs.reduce((n, s) => n + s.yourPlays * s.durationMs, 0), follows: false, rank: null, albums: [], songs: songs.slice(0, 3) };
+  },
+
+  spotifyTop: (): SpotifyTopLists => ({ connected: false, moreToAllow: false, error: null, artists: [], tracks: [] }),
+
+  genres: (): GenreShare[] => [["dream pop", 0.31], ["lo-fi", 0.22], ["indie rock", 0.18], ["electronic", 0.14], ["folk", 0.1], ["singer-songwriter", 0.05]].map(([name, share]) => ({ name: name as string, share: share as number })),
+
+  /** A made-up listener, so Echoes Wrapped can be tried without the app. */
+  wrapped(period: WrappedPeriod, back: number): Wrapped {
+    const iso = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+    const now = new Date();
+    const [y, m, d] = [now.getFullYear(), now.getMonth(), now.getDate()];
+    const monday = d - ((now.getDay() + 6) % 7) - 7 * back;
+    const [from, to] = { week: [new Date(y, m, monday), new Date(y, m, monday + 6)], month: [new Date(y, m - back, 1), new Date(y, m - back + 1, 0)], year: [new Date(y - back, 0, 1), new Date(y - back, 11, 31)], all: [new Date(y, m - 7, 1), now] }[period];
+    const barUnit = period === "week" || period === "month" ? ("day" as const) : ("month" as const);
+    const scale = { week: 1, month: 4, year: 30, all: 40 }[period];
+    const timeline = [];
+    for (let at = new Date(from); at <= to; at = barUnit === "day" ? new Date(at.getFullYear(), at.getMonth(), at.getDate() + 1) : new Date(at.getFullYear(), at.getMonth() + 1, 1)) {
+      const some = hash(iso(at)) % 100;
+      timeline.push({ date: iso(at), ms: at > now || some < 12 ? 0 : some * (barUnit === "day" ? 70_000 : 1_900_000) });
+    }
+    const topSongs = MOCK_TRACKS.map((t) => rowFromTrack(t)).map((track) => { const plays = Math.max(1, Math.round((track.yourPlays * scale) / 20)); return { track, plays, ms: plays * track.durationMs }; }).sort((a, b) => b.plays - a.plays).slice(0, 10);
+    const byArtist = new Map<string, Wrapped["topArtists"][number]>();
+    for (const s of topSongs) for (const a of s.track.artists) {
+      const e = byArtist.get(a.uri) ?? { uri: a.uri, name: a.name, image: demo.artist(a.uri).image, plays: 0, ms: 0 };
+      byArtist.set(a.uri, { ...e, plays: e.plays + s.plays, ms: e.ms + s.ms });
+    }
+    const topArtists = [...byArtist.values()].sort((a, b) => b.plays - a.plays);
+    const listeningMs = topSongs.reduce((n, s) => n + s.ms, 0);
+    const share = (weights: number[]) => weights.map((w) => (w / weights.reduce((a, b) => a + b)) * listeningMs);
+    const run = (days: number, ago: number) => ({ days, from: iso(new Date(y, m, d - ago - days + 1)), to: iso(new Date(y, m, d - ago)) });
+    return {
+      from: period === "all" ? null : iso(from), to: period === "all" ? null : iso(to), timesSince: iso(new Date(y - 1, m, d)), earlierLeftOut: false,
+      listeningMs, plays: topSongs.reduce((n, s) => n + s.plays, 0), songs: topSongs.length, artists: topArtists.length, elsewhere: 0, beforeMs: period === "all" ? null : Math.round(listeningMs * 0.86),
+      topSongs, topArtists, barUnit, timeline,
+      hours: share([2, 1, 0, 0, 0, 0, 1, 5, 9, 6, 4, 4, 6, 5, 4, 7, 9, 11, 10, 12, 16, 19, 14, 6]), weekdays: share([8, 7, 9, 10, 15, 18, 13]),
+      currentStreak: run(4, 0), longestStreak: run(11, 6),
+      songStreak: { track: topSongs[0].track, run: run(3, 1) }, artistStreak: { artist: topArtists[0], run: run(6, 0) },
+    };
   },
 
   /** Sample numbers for the browser preview; the app counts real ones. */

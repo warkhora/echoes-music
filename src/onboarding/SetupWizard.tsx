@@ -120,7 +120,7 @@ export function SetupWizard({ localMode, onLocal, onDone }: { localMode: boolean
         {step === 1 && (
           <section className="wizard-body">
             <h1>Connect your Spotify library</h1>
-            <p className="muted">Optional. This uses Spotify's official Web API with a secure browser sign-in (PKCE): Echoes never sees your password and only reads your playlists, Liked Songs and artist and album pages.</p>
+            <p className="muted">Optional. This uses Spotify's official Web API with a secure browser sign-in (PKCE): Echoes never sees your password. It reads your playlists, Liked Songs, albums and what you play most, and only changes something when you like a song or add one to your own playlist.</p>
             {inTauri ? <SpotifyConnect onStatus={setWeb} /> : <p className="muted">Open the Echoes Music desktop app to connect Spotify.</p>}
             <footer className="ob-foot">
               <button className="btn btn-ghost sq" onClick={() => setStep(0)}>Back</button>

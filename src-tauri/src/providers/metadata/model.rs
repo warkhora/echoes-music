@@ -140,6 +140,14 @@ pub struct ArtistSummary {
     pub image: Option<String>,
 }
 
+/// The user's favorites according to Spotify, from all their devices.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct TopLists {
+    pub artists: Vec<ArtistSummary>,
+    pub tracks: Vec<TrackRow>,
+}
+
 /// Search results, grouped. From all of Spotify when it's connected, else
 /// from what has played in Echoes Music.
 #[derive(Serialize, Clone, Debug, PartialEq)]
@@ -171,6 +179,8 @@ pub struct WebStatus {
     pub built_in: bool,
     /// Spotify refused the built-in app for this account: offer the user's own Client ID.
     pub builtin_refused: bool,
+    /// Echoes asks for more now than this sign-in allows: reconnecting adds it.
+    pub more_to_allow: bool,
 }
 
 /// `spotify:album:ID` → ("album", "ID").

@@ -1,22 +1,10 @@
-// When Echoes' own recommendations join the queue, and which ones may.
+// Keeps songs you already have or just heard out of the recommendation lists.
 // No React here, so it can be tested on its own.
 
 interface Song {
   uri: string;
   title: string;
   artists: { name: string }[];
-}
-
-/**
- * What to do with recommendations for this queue:
- * - "add": only the last song is left, so add some (before Spotify's own autoplay takes over)
- * - "prepare": nearly there, so fetch them now
- * Songs from the playlist always finish first: queued songs would jump ahead of them.
- */
-export function autoplayPlan(queue: { source: string }[]): "none" | "prepare" | "add" {
-  const ours = queue.filter((q) => q.source !== "autoplay");
-  if (!ours.some((q) => q.source === "context") && ours.length <= 1) return "add";
-  return ours.length <= 4 ? "prepare" : "none";
 }
 
 const keyOf = (s: Song) => `${s.title.toLowerCase().replace(/\s*[([].*|\s+-\s.*/g, "").trim() || s.title.toLowerCase()}|${s.artists[0]?.name.toLowerCase() ?? ""}`;

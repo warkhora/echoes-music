@@ -433,5 +433,3 @@ export function useLibrary(): LibraryValue {
   if (!ctx) throw new Error("useLibrary must be used inside <LibraryProvider>");
   return ctx;
 }
-
-export { smartOrder, smartWeight } from "./smart";

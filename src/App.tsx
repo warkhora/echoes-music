@@ -14,6 +14,7 @@ import { useSpotifyPlaylistSync } from "./social/spotifyPlaylists";
 import { UserPage } from "./pages/PeoplePages";
 import { LibraryView } from "./components/views";
 import { HomePage } from "./pages/HomePage";
+import { WrappedPage } from "./pages/WrappedPage";
 import { SearchPage } from "./pages/SearchPage";
 import { SoloistOnboarding } from "./components/SoloistOnboarding";
 import { PlayerProvider, usePlayer } from "./player/PlayerProvider";
@@ -118,6 +119,8 @@ function Center({ onOpenSetup, onRunSetup, onSignIn }: Actions) {
       return <SettingsPage onOpenSoloist={onOpenSetup} onRunSetup={onRunSetup} />;
     case "favorites":
       return <FavoritesPage />;
+    case "wrapped":
+      return <WrappedPage />;
     case "profile":
       return <ProfilePage onSignIn={onSignIn} />;
     case "user":

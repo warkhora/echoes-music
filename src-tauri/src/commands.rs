@@ -142,7 +142,7 @@ pub fn playback_snapshot(service: State<'_, SoloistService>) -> Option<PlaybackS
 
 #[tauri::command]
 pub fn playback_command(service: State<'_, SoloistService>, command: PlaybackCommand) -> Result<(), String> {
-    service.send(&command)
+    service.command(command)
 }
 
 /// Where Echoes Music's installers are published (Settings → Check for updates).

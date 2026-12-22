@@ -2,7 +2,7 @@
 import type { KeyboardEvent, ReactNode } from "react";
 import { usePlayer } from "../player/PlayerProvider";
 import { formatTime } from "../player/hooks";
-import type { AlbumSummary, MetaSource, PlaylistSummary, TrackRow } from "../providers/metadata/types";
+import type { AlbumSummary, ArtistSummary, MetaSource, PlaylistSummary, TrackRow } from "../providers/metadata/types";
 import { ArtistLinks, EntityLink } from "../components/Links";
 import { useNav } from "../nav/Navigation";
 import { PlayIcon, SmartShuffleIcon } from "../components/icons";
@@ -130,7 +130,7 @@ export function TrackTable({
         <span role="columnheader">#</span>
         <span role="columnheader">Title</span>
         {showAlbum && <span role="columnheader">Album</span>}
-        {showPlays && <span role="columnheader" className="num" title="Times you've played it in Echoes Music">Plays</span>}
+        {showPlays && <span role="columnheader" className="num" title="Times you've played it">Plays</span>}
         <span role="columnheader" aria-label="Favorite" />
         <span role="columnheader" className="num">Time</span>
         <span role="columnheader" aria-label="More" />
@@ -194,6 +194,17 @@ export function SongCard({ row, onPlay, note }: { row: TrackRow; onPlay: () => v
       <small><ArtistLinks artists={row.artists} fallback="Song" /></small>
       {note && <small className="card-note" title={note}>{note}</small>}
     </div>
+  );
+}
+
+export function ArtistCard({ a, sub = "Artist" }: { a: ArtistSummary; sub?: string }) {
+  const { navigate } = useNav();
+  return (
+    <button className="card person-card sq" onClick={() => navigate({ name: "artist", uri: a.uri, title: a.name })} title={a.name}>
+      <div className="person-avatar">{a.image ? <img src={a.image} alt="" draggable={false} /> : <span>{a.name.slice(0, 1).toUpperCase()}</span>}</div>
+      <strong>{a.name}</strong>
+      <small>{sub}</small>
+    </button>
   );
 }
 

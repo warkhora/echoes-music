@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { usePlayer } from "../player/PlayerProvider";
 import { formatTime } from "../player/hooks";
-import { metadata, useMetadata } from "../providers/metadata";
+import { metadata, useMetadata, useSpotifySaved } from "../providers/metadata";
 import { LIKED_SONGS_URI, type Listening, type PlaylistSummary, type TrackRow } from "../providers/metadata/types";
 import { rowFromTrack } from "../providers/metadata/demo";
 import { inTauri } from "../providers/playback/soloist";
@@ -14,7 +14,8 @@ import { ArtistLinks, EntityLink } from "../components/Links";
 import { ClockIcon, DiscIcon, FlameIcon, HeartIcon, PlayIcon, ShuffleIcon } from "../components/icons";
 import { usePlaylists } from "../providers/metadata/usePlaylists";
 import { RecommendedForYou } from "../components/Recommended";
-import { AlbumCard, Art, PlaylistArt, PlaylistCard, SongCard, formatCount, formatDuration } from "./common";
+import { useSpotifyTop } from "../wrapped/SpotifyTop";
+import { AlbumCard, Art, ArtistCard, PlaylistArt, PlaylistCard, SongCard, formatCount, formatDuration } from "./common";
 
 function greeting() {
   const h = new Date().getHours();
@@ -47,13 +48,14 @@ function useListening(): Listening | null {
   return value;
 }
 
-function StatCard({ icon, label, value, note }: { icon: ReactNode; label: string; value: string; note: string }) {
+function StatCard({ icon, label, value, note, to = "wrapped" }: { icon: ReactNode; label: string; value: string; note: string; to?: "wrapped" | "favorites" }) {
+  const { navigate } = useNav();
   return (
-    <div className="home-stat sq">
+    <button className="home-stat sq" onClick={() => navigate({ name: to })} title={to === "wrapped" ? "Open Echoes Wrapped" : "Open Favorites"}>
       <span className="micro">{icon}{label}</span>
       <strong>{value}</strong>
       <small>{note}</small>
-    </div>
+    </button>
   );
 }
 
@@ -66,8 +68,37 @@ function StatsRow({ listening, saved, savedIn }: { listening: Listening | null; 
       <StatCard icon={<ClockIcon size={14} />} label="Minutes listened" value={formatCount(minutes)} note={minutes >= 60 ? `About ${formatCount(Math.round(minutes / 60))} hr in Echoes` : "In Echoes on this PC"} />
       <StatCard icon={<DiscIcon size={14} />} label="Plays recorded" value={formatCount(s?.totalPlays ?? 0)} note={s?.playsToday ? `${formatCount(s.playsToday)} today` : `${formatCount(s?.tracksPlayed ?? 0)} different songs`} />
       <StatCard icon={<FlameIcon size={14} />} label="Listening streak" value={`${formatCount(days)} ${days === 1 ? "day" : "days"}`} note={days === 0 ? "Play a song to start one" : s?.playsToday ? "Kept going today" : "Play a song to keep it"} />
-      <StatCard icon={<HeartIcon size={14} />} label="Saved tracks" value={formatCount(saved)} note={savedIn} />
+      <StatCard icon={<HeartIcon size={14} />} label="Saved tracks" value={formatCount(saved)} note={savedIn} to="favorites" />
     </div>
+  );
+}
+
+// ---------- Your artists and albums ----------
+
+/** From Spotify (all your devices) when it shares them, else counted by Echoes. */
+function TopArtists() {
+  const { navigate } = useNav();
+  const { mode } = usePlayer();
+  const { profileId } = useLibrary();
+  const spotify = useSpotifyTop("short");
+  const own = useMetadata(`home:top-artists:${profileId}:${mode}`, () => metadata.wrapped("all", 0, mode === "mock")).data?.topArtists;
+  const artists = spotify?.artists.length ? spotify.artists.slice(0, 18) : (own ?? []);
+  if (artists.length < 3) return null;
+  return (
+    <Carousel title="Artists you play most" action={<button className="link-btn" onClick={() => navigate({ name: "wrapped" })}>Echoes Wrapped</button>}>
+      {artists.map((a) => <ArtistCard key={a.uri} a={a} />)}
+    </Carousel>
+  );
+}
+
+function SavedAlbums() {
+  const { navigate } = useNav();
+  const albums = useSpotifySaved()?.albums ?? [];
+  if (albums.length < 3) return null;
+  return (
+    <Carousel title="Your saved albums" action={<button className="link-btn" onClick={() => navigate({ name: "library" })}>Show all</button>}>
+      {albums.slice(0, 18).map((a) => <AlbumCard key={a.uri} a={a} sub={a.artists.map((x) => x.name).join(", ")} />)}
+    </Carousel>
   );
 }
 
@@ -86,15 +117,6 @@ function pickFeatured(echoes: EchoesPlaylist[], spotify: PlaylistSummary[]): Fea
   return all.length ? all[day % all.length] : null;
 }
 
-function shuffled<T>(items: T[]): T[] {
-  const out = [...items];
-  for (let i = out.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [out[i], out[j]] = [out[j], out[i]];
-  }
-  return out;
-}
-
 function FeaturedHero({ featured }: { featured: Featured }) {
   const { playList, playUri } = usePlayer();
   const { navigate } = useNav();
@@ -104,7 +126,7 @@ function FeaturedHero({ featured }: { featured: Featured }) {
   const rows: TrackRow[] = featured.kind === "echoes" ? featured.p.tracks.map(rowFromSaved) : (page?.tracks ?? []);
   const uri = featured.kind === "echoes" ? playlistUri(featured.p.id) : featured.p.uri;
   const { name } = featured.p;
-  const ctx = { uri, name, playable: featured.kind === "spotify" && !!page?.playableContext };
+  const ctx = { uri, name };
   const liked = uri === LIKED_SONGS_URI;
   const count = featured.kind === "echoes" ? rows.length : (featured.p.trackCount ?? rows.length);
   // The length is only right when every song is here.
@@ -115,8 +137,8 @@ function FeaturedHero({ featured }: { featured: Featured }) {
 
   // Songs that couldn't be listed can still play from Spotify's own playlist.
   const canPlay = rows.length > 0 || (!liked && !!spotifyUri && !loading);
-  const play = () => (rows.length ? playList(rows, 0, ctx) : playUri(uri));
-  const shuffle = () => playList(shuffled(rows.filter((r) => r.playable)), 0, { ...ctx, playable: false });
+  const play = () => (rows.length && page?.source !== "observed" ? playList(rows, null, ctx) : playUri(uri));
+  const shuffle = () => playList(rows, null, ctx, "shuffle");
 
   return (
     <section className="home-hero sq">
@@ -237,8 +259,11 @@ export function HomePage() {
         </Carousel>
       )}
 
+      <TopArtists />
+      <SavedAlbums />
+
       <div className="home-lists">
-        <ShortList title="Up next" rows={upNext} onPlay={skipTo} emptyText="Nothing queued. Play something and it lines up here." />
+        <ShortList title="Up next" rows={upNext} onPlay={(i) => skipTo(upNext[i].key)} emptyText="Nothing queued. Play something and it lines up here." />
         <ShortList title="Recently played" rows={recentRows.map((row, i) => ({ key: row.uri + i, row }))} onPlay={(i) => playList(recentRows, i, null)} emptyText="Songs you play show up here." />
       </div>
     </div>

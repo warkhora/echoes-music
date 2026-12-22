@@ -7,6 +7,7 @@
 //!    their own Spotify app (optional).
 //! 2. `observed`: everything seen through Soloist while playing (always on,
 //!    no login).
+//!    `listens` keeps when you listened to what, for your numbers.
 //! 3. `wikipedia`: artist biographies (optional setting; sends artist names).
 //! 4. `lrclib`: song lyrics, time-synced where available.
 //! 5. `kworb`: monthly listeners from kworb.net's daily chart (top ~27,500 artists).
@@ -17,6 +18,7 @@
 
 pub mod cache;
 pub mod kworb;
+pub mod listens;
 pub mod lrclib;
 pub mod model;
 pub mod motion;
@@ -27,7 +29,7 @@ pub mod releases;
 pub mod spotify_web;
 pub mod wikipedia;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -38,6 +40,7 @@ use serde_json::Value;
 use tauri::{AppHandle, Emitter, Manager, State};
 
 use self::cache::{Cache, Hit};
+use self::listens::{Log, Period, Wall, Wrapped};
 use self::model::*;
 use self::observed::Observed;
 use self::spotify_web::SpotifyWeb;
@@ -58,12 +61,21 @@ const TTL_BIO: Duration = Duration::from_secs(30 * 24 * 3600);
 const TTL_LYRICS: Duration = Duration::from_secs(30 * 24 * 3600);
 /// A song LRCLIB didn't have is asked about again after this.
 const TTL_LYRICS_MISS: Duration = Duration::from_secs(3 * 24 * 3600);
+/// Spotify works out top artists and songs about once a day.
+const TTL_TOP: Duration = Duration::from_secs(12 * 3600);
+const TTL_FOLLOWS: Duration = Duration::from_secs(6 * 3600);
+const TTL_SAVED_ALBUMS: Duration = Duration::from_secs(3600);
+/// Spotify's periods for top lists.
+const TOP_RANGES: [&str; 3] = ["short", "medium", "long"];
 /// The library (playlists and their songs) is fetched ahead this often.
 const PREFETCH_EVERY: Duration = Duration::from_secs(30 * 60);
 /// A pause between prefetched pages, to stay well inside Spotify's rate limits.
 const PREFETCH_GAP: Duration = Duration::from_millis(350);
 /// Album pages fetched at once (artist pages need every album's songs).
 const PARALLEL_ALBUMS: usize = 6;
+
+/// Songs and artists on Echoes Wrapped's leaderboards.
+const WRAPPED_TOP: usize = 10;
 
 const NOTE_CONNECT: &str = "Connect Spotify in Settings to see the full list. For now this shows what has played in Echoes Music.";
 const NOTE_LISTENERS: &str = "Global play counts aren't offered to apps by Spotify.";
@@ -99,6 +111,22 @@ pub struct PlaylistsResult {
 struct History {
     account: Option<String>,
     observed: Observed,
+    log: Log,
+}
+
+impl History {
+    /// Brings the log up to this moment, and "your plays" with it.
+    fn catch_up(&mut self) {
+        self.log.catch_up(Instant::now());
+        for uri in self.log.take_new_plays() {
+            *self.observed.plays.entry(uri).or_default() += 1;
+        }
+    }
+
+    fn wrapped(&mut self, period: Period, back: u32, top: usize) -> Wrapped {
+        self.catch_up();
+        self.log.wrapped(period, back, chrono::Local::now().date_naive(), top, |uri| self.observed.tracks.get(uri).cloned())
+    }
 }
 
 pub struct MetadataService {
@@ -148,6 +176,7 @@ fn scope_of(tail: &str) -> String {
     match tail.split(':').collect::<Vec<_>>().as_slice() {
         ["web", "playlists"] => "playlists".into(),
         ["web", "liked"] => LIKED_SONGS_URI.into(),
+        ["web", "follows" | "albums"] => "library".into(),
         ["web", kind, id] => format!("spotify:{kind}:{id}"),
         _ => tail.into(),
     }
@@ -214,8 +243,14 @@ impl MetadataService {
 
     fn load_history(&self) {
         let account = crate::account::active();
-        let observed = if account.is_some() { load_observed(observed_path(&self.app)) } else { Observed::default() };
-        *self.observed.lock().unwrap() = History { account, observed };
+        let mut history = History { account, ..Default::default() };
+        if history.account.is_some() {
+            let mut observed = load_observed(observed_path(&self.app));
+            history.log = Log::open(crate::account::data_dir(&self.app).map(|d| d.join(listens::FILE)), || observed.earlier(), Wall::now());
+            observed.plays = history.log.plays();
+            history.observed = observed;
+        }
+        *self.observed.lock().unwrap() = history;
     }
 
     /// A cache key for the active account's Spotify data.
@@ -233,6 +268,9 @@ impl MetadataService {
                 return;
             }
             h.observed.observe(snapshot);
+            let song = snapshot.track.as_ref().filter(|t| t.kind == "track" && t.uri.starts_with("spotify:track:")).map(observed::row_from);
+            h.log.observe(snapshot, song.as_ref(), Instant::now(), Wall::now());
+            h.catch_up();
             h.observed.revision
         };
         let due = {
@@ -247,6 +285,13 @@ impl MetadataService {
             self.save_observed_in_background();
         }
         self.prefetch_playing(snapshot);
+    }
+
+    /// Soloist's connection went away: whatever played can't be followed any more.
+    pub fn playback_gone(&self) {
+        let mut h = self.observed.lock().unwrap();
+        h.log.stop(Instant::now());
+        h.catch_up();
     }
 
     fn save_observed_in_background(&self) {
@@ -274,7 +319,9 @@ impl MetadataService {
 
     /// Saves now (on exit and before switching accounts).
     pub fn flush(&self) {
-        let h = self.observed.lock().unwrap();
+        let mut h = self.observed.lock().unwrap();
+        h.log.stop(Instant::now());
+        h.catch_up();
         let Some(uid) = h.account.as_deref() else { return };
         let Some(path) = self.app.path().app_data_dir().ok().map(|d| d.join("accounts").join(uid).join(OBSERVED_FILE)) else { return };
         if let Ok(text) = serde_json::to_string(&h.observed) {
@@ -299,6 +346,10 @@ impl MetadataService {
             ["web", "liked"] => serde_json::to_value(self.web.liked_songs().await?),
             ["web", "playlist", id] => serde_json::to_value(self.web.playlist(id).await?),
             ["web", "album", id] => serde_json::to_value(self.web.album(id).await?),
+            ["web", "top", range] if TOP_RANGES.contains(range) => serde_json::to_value(self.web.top(range).await?),
+            ["web", "follows"] => serde_json::to_value(self.web.followed_artists().await?),
+            ["web", "albums"] => serde_json::to_value(self.web.saved_albums().await?),
+            ["web", "face", id] => serde_json::to_value(self.web.artist_summary(id).await?),
             ["web", "track", id] => serde_json::to_value(self.web.track(id).await?),
             ["web", "artist", id] => {
                 let mut page = self.web.artist(id).await?;
@@ -424,6 +475,22 @@ impl MetadataService {
             if self.needs_fetch("web:playlists", TTL_LIBRARY) {
                 let _ = self.refresh("web:playlists").await;
             }
+            self.import_recent_plays().await;
+            let extras = TOP_RANGES.iter().map(|r| (format!("web:top:{r}"), TTL_TOP, Some(spotify_web::SCOPE_TOP)));
+            let extras = extras.chain([("web:follows".to_string(), TTL_FOLLOWS, Some(spotify_web::SCOPE_FOLLOWS)), ("web:albums".to_string(), TTL_SAVED_ALBUMS, None)]);
+            for (tail, ttl, scope) in extras {
+                if !still_here() || !self.web_ready() {
+                    return;
+                }
+                let allowed = match scope {
+                    Some(s) => self.web.ensure_allowed(s).await.is_ok(),
+                    None => true,
+                };
+                if allowed && self.needs_fetch(&tail, ttl) {
+                    let _ = self.refresh(&tail).await;
+                    tokio::time::sleep(PREFETCH_GAP).await;
+                }
+            }
             let lists: Vec<PlaylistSummary> = self.web_page("web:playlists", Duration::MAX).await.unwrap_or_default();
             for p in lists {
                 if !still_here() || !self.web_ready() {
@@ -444,6 +511,19 @@ impl MetadataService {
         }
         // Kworb's chart is the same for everyone; one walk a day keeps it on disk.
         let _ = self.kworb.lookup("0000000000000000000000").await;
+    }
+
+    /// Adds songs played on the user's other devices to the listening log.
+    async fn import_recent_plays(&self) {
+        let (account, after) = {
+            let h = self.observed.lock().unwrap();
+            (h.account.clone(), h.log.last_import())
+        };
+        let Ok(plays) = self.web.recently_played(after).await else { return };
+        let mut h = self.observed.lock().unwrap();
+        if h.account == account && account.is_some() && h.log.import(plays) > 0 {
+            h.catch_up();
+        }
     }
 
     /// When a new song starts: its lyrics, artist, album and animated cover,
@@ -777,17 +857,70 @@ impl MetadataService {
         }
     }
 
-    pub fn profile_stats(&self) -> observed::ProfileStats {
-        let h = self.observed.lock().unwrap();
-        let mut stats = h.observed.stats(10);
-        h.observed.annotate(&mut stats.top_tracks);
-        stats
+    pub fn profile_stats(&self) -> ProfileStats {
+        self.stats(&mut self.observed.lock().unwrap(), 10)
+    }
+
+    /// The "all time" numbers of Echoes Wrapped, so every page shows the same ones.
+    fn stats(&self, h: &mut History, top: usize) -> ProfileStats {
+        let w = h.wrapped(Period::All, 0, top);
+        ProfileStats {
+            total_plays: w.plays,
+            tracks_played: w.songs,
+            listening_ms: w.listening_ms,
+            streak_days: w.current_streak.days,
+            plays_today: h.log.plays_on(chrono::Local::now().date_naive()),
+            top_tracks: w.top_songs.into_iter().map(|s| s.track).collect(),
+            top_artists: w.top_artists,
+        }
+    }
+
+    /// Echoes Wrapped for a period. Pictures of artists come from the cache;
+    /// `artist_images` looks up the rest.
+    pub fn wrapped(&self, period: Period, back: u32) -> Wrapped {
+        let mut w = self.observed.lock().unwrap().wrapped(period, back, WRAPPED_TOP);
+        for a in w.top_artists.iter_mut().chain(w.artist_streak.as_mut().map(|s| &mut s.artist)) {
+            a.image = self.cached_artist_image(&a.uri).or(a.image.take());
+        }
+        w
+    }
+
+    /// `known` → the picture; None → not known yet.
+    fn cached_artist_image(&self, uri: &str) -> Option<String> {
+        let (_, id) = split_uri(uri)?;
+        let from = |tail: String| {
+            self.user_key(&tail).and_then(|k| match self.cache.get::<Value>(&k, Duration::MAX) {
+                Hit::Fresh(v) | Hit::Stale(v) => v["image"].as_str().map(String::from),
+                Hit::Miss => None,
+            })
+        };
+        from(format!("web:artist:{id}")).or_else(|| from(format!("web:face:{id}")))
+    }
+
+    /// Pictures of these artists, asking Spotify for the ones not cached yet.
+    pub async fn artist_images(&self, uris: Vec<String>) -> HashMap<String, String> {
+        stream::iter(uris.into_iter().take(WRAPPED_TOP * 2))
+            .map(|uri| async move {
+                let image = match self.cached_artist_image(&uri) {
+                    Some(i) => Some(i),
+                    None if self.web_ready() => {
+                        let (_, id) = split_uri(&uri).filter(|(k, _)| *k == "artist")?;
+                        self.web_page::<ArtistSummary>(&format!("web:face:{id}"), TTL_BIO).await.ok().and_then(|a| a.image)
+                    }
+                    None => None,
+                };
+                image.map(|i| (uri, i))
+            })
+            .buffer_unordered(PARALLEL_ALBUMS)
+            .filter_map(|x| async move { x })
+            .collect()
+            .await
     }
 
     /// Your numbers and what played last, for Home.
     pub fn listening(&self) -> Listening {
-        let h = self.observed.lock().unwrap();
-        Listening { stats: h.observed.stats(0), recent: h.observed.recent_rows() }
+        let mut h = self.observed.lock().unwrap();
+        Listening { stats: self.stats(&mut h, 0), recent: h.observed.recent_rows() }
     }
 
     /// Songs and albums for "Picked from your listening": from your liked
@@ -802,6 +935,7 @@ impl MetadataService {
                     Hit::Miss => None,
                 })
             };
+            candidates.extend(self.cached_top("short").tracks);
             candidates.extend(cached("web:liked").unwrap_or_default());
             let lists: Vec<PlaylistSummary> = self
                 .user_key("web:playlists")
@@ -818,6 +952,65 @@ impl MetadataService {
         candidates.extend(h.observed.tracks.values().cloned());
         h.observed.annotate(&mut candidates);
         picks::pick(candidates, &h.observed.recent, &chrono::Local::now().date_naive().to_string())
+    }
+
+    // ---------- More from Spotify: favorites, follows, saved albums ----------
+
+    /// A Spotify page as cached, or empty. Nothing is fetched.
+    fn cached_page<T: serde::de::DeserializeOwned + Default>(&self, tail: &str) -> T {
+        if !self.web_ready() {
+            return T::default();
+        }
+        self.user_key(tail)
+            .and_then(|k| match self.cache.get::<T>(&k, Duration::MAX) {
+                Hit::Fresh(v) | Hit::Stale(v) => Some(v),
+                Hit::Miss => None,
+            })
+            .unwrap_or_default()
+    }
+
+    fn cached_top(&self, range: &str) -> TopLists {
+        self.cached_page(&format!("web:top:{range}"))
+    }
+
+    pub async fn spotify_top(&self, range: &str) -> SpotifyTop {
+        if !self.web_ready() {
+            return SpotifyTop::default();
+        }
+        match self.web_page::<TopLists>(&format!("web:top:{range}"), TTL_TOP).await {
+            Ok(mut lists) => {
+                self.annotate(&mut lists.tracks);
+                SpotifyTop { connected: true, lists, ..Default::default() }
+            }
+            Err(e) => SpotifyTop { connected: true, more_to_allow: e == spotify_web::NEEDS_NEW_SIGN_IN || e == spotify_web::FORBIDDEN, error: Some(e), ..Default::default() },
+        }
+    }
+
+    /// Saved albums and followed artists (each empty when Spotify doesn't give them).
+    pub async fn spotify_saved(&self) -> SpotifySaved {
+        if !self.web_ready() {
+            return SpotifySaved::default();
+        }
+        let (albums, artists) = tokio::join!(self.web_page("web:albums", TTL_SAVED_ALBUMS), self.web_page("web:follows", TTL_FOLLOWS));
+        SpotifySaved { albums: albums.unwrap_or_default(), artists: artists.unwrap_or_default() }
+    }
+
+    /// What an artist is to the user. From the cache and the listening log
+    /// only, so it's there at once and works offline.
+    pub fn artist_and_you(&self, uri: &str) -> ArtistAndYou {
+        let by_them = |artists: &[EntityRef]| artists.iter().any(|a| a.uri == uri);
+        let rank = TOP_RANGES.iter().find_map(|r| self.cached_top(r).artists.iter().position(|a| a.uri == uri).map(|i| TopRank { rank: i as u32 + 1, range: r.to_string() }));
+        let follows = self.cached_page::<Vec<ArtistSummary>>("web:follows").iter().any(|a| a.uri == uri);
+        let albums = self.cached_page::<Vec<AlbumSummary>>("web:albums").into_iter().filter(|a| by_them(&a.artists)).collect();
+        let (liked, mine, _) = self.spotify_library();
+        let mut seen = HashSet::new();
+        let mut songs: Vec<TrackRow> = liked.into_iter().chain(mine).filter(|t| by_them(&t.artists) && seen.insert(recommend::engine::row_key(t))).collect();
+        let mut h = self.observed.lock().unwrap();
+        h.catch_up();
+        h.observed.annotate(&mut songs);
+        let (plays, ms) = h.log.artist_totals(uri, |u| h.observed.tracks.get(u).cloned());
+        songs.sort_by(|a, b| b.your_plays.cmp(&a.your_plays));
+        ArtistAndYou { plays, ms, follows, rank, albums, songs }
     }
 
     // ---------- Search ----------
@@ -858,8 +1051,61 @@ impl MetadataService {
 #[derive(Serialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct Listening {
-    pub stats: observed::ProfileStats,
+    pub stats: ProfileStats,
     pub recent: Vec<TrackRow>,
+}
+
+/// Your listening numbers for Home and the Profile page.
+#[derive(Serialize, Clone, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ProfileStats {
+    pub total_plays: u32,
+    pub tracks_played: u32,
+    pub listening_ms: u64,
+    /// Days in a row with music, up to today (or yesterday, if today is still quiet).
+    pub streak_days: u32,
+    pub plays_today: u32,
+    pub top_tracks: Vec<TrackRow>,
+    pub top_artists: Vec<listens::ArtistStat>,
+}
+
+/// Spotify's own top lists; `more_to_allow`: the user has to reconnect first.
+#[derive(Serialize, Clone, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct SpotifyTop {
+    pub connected: bool,
+    pub more_to_allow: bool,
+    pub error: Option<String>,
+    #[serde(flatten)]
+    pub lists: TopLists,
+}
+
+#[derive(Serialize, Clone, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct SpotifySaved {
+    pub albums: Vec<AlbumSummary>,
+    pub artists: Vec<ArtistSummary>,
+}
+
+/// A place in the user's top artists on Spotify.
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct TopRank {
+    pub rank: u32,
+    /// "short", "medium" or "long".
+    pub range: String,
+}
+
+#[derive(Serialize, Clone, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ArtistAndYou {
+    pub plays: u32,
+    pub ms: u64,
+    pub follows: bool,
+    pub rank: Option<TopRank>,
+    /// Saved albums by them, and songs by them that are liked or in the user's playlists.
+    pub albums: Vec<AlbumSummary>,
+    pub songs: Vec<TrackRow>,
 }
 
 fn lyrics_query(t: &Track) -> lrclib::LyricsQuery {
@@ -925,13 +1171,46 @@ pub async fn metadata_lyrics(svc: Svc<'_>, query: lrclib::LyricsQuery) -> Result
 }
 
 #[tauri::command]
-pub fn metadata_profile_stats(svc: Svc<'_>) -> observed::ProfileStats {
+pub fn metadata_profile_stats(svc: Svc<'_>) -> ProfileStats {
     svc.profile_stats()
 }
 
 #[tauri::command]
 pub fn metadata_listening(svc: Svc<'_>) -> Listening {
     svc.listening()
+}
+
+/// Echoes Wrapped: `back` = 1 is the week, month or year before this one.
+#[tauri::command]
+pub fn metadata_wrapped(svc: Svc<'_>, period: Period, back: u32) -> Wrapped {
+    svc.wrapped(period, back)
+}
+
+/// The genres of that listening, strongest first (may ask Deezer and MusicBrainz).
+#[tauri::command]
+pub async fn metadata_wrapped_genres(svc: Svc<'_>, period: Period, back: u32) -> Result<Vec<recommend::GenreShare>, String> {
+    Ok(svc.wrapped_genres(period, back).await)
+}
+
+#[tauri::command]
+pub async fn metadata_artist_images(svc: Svc<'_>, uris: Vec<String>) -> Result<HashMap<String, String>, String> {
+    Ok(svc.artist_images(uris).await)
+}
+
+/// `range`: "short" (4 weeks), "medium" (6 months) or "long" (a year).
+#[tauri::command]
+pub async fn spotify_web_top(svc: Svc<'_>, range: String) -> Result<SpotifyTop, String> {
+    Ok(svc.spotify_top(&range).await)
+}
+
+#[tauri::command]
+pub async fn spotify_web_saved(svc: Svc<'_>) -> Result<SpotifySaved, String> {
+    Ok(svc.spotify_saved().await)
+}
+
+#[tauri::command]
+pub async fn metadata_artist_and_you(svc: Svc<'_>, uri: String) -> Result<ArtistAndYou, String> {
+    Ok(svc.artist_and_you(&uri))
 }
 
 #[tauri::command]

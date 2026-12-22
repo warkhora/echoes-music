@@ -9,9 +9,11 @@ use serde::Deserialize;
 use serde_json::{json, Map, Value};
 
 use crate::providers::playback::{
-    Capabilities, NamedRef, PlaybackCommand, PlaybackContext, PlaybackSnapshot, PlaybackStatus,
-    PositionAnchor, QueueItem, RepeatMode, Track, PLAY_LIST_QUEUE_MAX,
+    Capabilities, NamedRef, PlaybackContext, PlaybackSnapshot, PlaybackStatus, PositionAnchor, QueueItem,
+    RepeatMode, Track,
 };
+
+use super::conductor::Act;
 
 // ---------- Raw types (lenient: every field defaults) ----------
 
@@ -274,6 +276,9 @@ pub fn snapshot_from_state(
         volume: volume.unwrap_or_else(|| previous.map(|p| p.volume).unwrap_or(100.0)),
         is_active: is_active.unwrap_or(false),
         shuffle: options.map(|o| o.shuffle).unwrap_or(false),
+        // (The conductor fills these in.)
+        shuffle_mode: Default::default(),
+        track_source: String::new(),
         repeat: options.map(|o| RepeatMode::parse(&o.repeat)).unwrap_or_default(),
         capabilities: actions.map(capabilities_from).unwrap_or_default(),
         queue: previous.map(|p| p.queue.clone()).unwrap_or_default(),
@@ -297,90 +302,35 @@ pub fn get_state() -> Value {
     cmd("get_state")
 }
 
-pub fn get_queue(limit: u32) -> Value {
-    cmd_with("get_queue", "limit", json!(limit))
+/// The whole queue: broadcasts stop at 10 songs, and with a limit so would this.
+pub fn get_queue() -> Value {
+    cmd("get_queue")
 }
 
-/// One normalized command can need several Soloist commands (repeat mode).
-pub fn to_wire(command: &PlaybackCommand) -> Vec<Value> {
-    match command {
-        PlaybackCommand::Play { uri: Some(uri) } if !uri.is_empty() => vec![cmd_with("play", "uri", json!(uri))],
-        PlaybackCommand::Play { .. } => vec![cmd("play")],
-        PlaybackCommand::Pause => vec![cmd("pause")],
-        PlaybackCommand::Next => vec![cmd("skip_next")],
-        PlaybackCommand::Previous => vec![cmd("skip_prev")],
-        PlaybackCommand::Seek { position_ms } => {
-            vec![cmd_with("seek", "position_ms", json!(position_ms.max(0.0).round() as u64))]
-        }
-        PlaybackCommand::SetVolume { volume } => {
-            vec![cmd_with("set_volume", "volume", json!(volume.clamp(0.0, 100.0).round() as u64))]
-        }
-        PlaybackCommand::SetShuffle { enabled } => vec![cmd_with("set_shuffle", "enabled", json!(enabled))],
-        // Order matters, per the Soloist docs.
-        PlaybackCommand::SetRepeat { mode } => match mode {
-            RepeatMode::Off => vec![
-                cmd_with("set_repeat_track", "enabled", json!(false)),
-                cmd_with("set_repeat_context", "enabled", json!(false)),
-            ],
-            RepeatMode::Context => vec![
-                cmd_with("set_repeat_track", "enabled", json!(false)),
-                cmd_with("set_repeat_context", "enabled", json!(true)),
-            ],
-            RepeatMode::Track => vec![
-                cmd_with("set_repeat_context", "enabled", json!(false)),
-                cmd_with("set_repeat_track", "enabled", json!(true)),
-            ],
-        },
-        PlaybackCommand::Activate => vec![cmd("activate")],
-        PlaybackCommand::AddToQueue { uris } => uris
-            .iter()
-            .filter(|u| u.starts_with("spotify:track:"))
-            .map(|u| cmd_with("add_to_queue", "uri", json!(u)))
-            .collect(),
-        PlaybackCommand::PlayList { context_uri, track_uris, index } => {
-            let spotify = |u: &&String| u.starts_with("spotify:track:");
-            match context_uri.as_deref().filter(|c| !c.is_empty()) {
-                Some(ctx) if *index == 0 => vec![cmd_with("play", "uri", json!(ctx))],
-                _ => {
-                    let Some(first) = track_uris.get(*index).filter(|u| spotify(u)) else { return vec![] };
-                    let mut out = vec![cmd_with("play", "uri", json!(first))];
-                    out.extend(
-                        track_uris[*index + 1..]
-                            .iter()
-                            .filter(spotify)
-                            .take(PLAY_LIST_QUEUE_MAX)
-                            .map(|u| cmd_with("add_to_queue", "uri", json!(u))),
-                    );
-                    out
-                }
-            }
-        }
-    }
+/// The Soloist command for something the conductor decided (None: not Soloist's business).
+pub fn to_wire(act: &Act) -> Option<Value> {
+    let flag = |name, on: &bool| cmd_with(name, "enabled", json!(on));
+    Some(match act {
+        Act::Play(uri) => cmd_with("play", "uri", json!(uri)),
+        Act::Resume => cmd("play"),
+        Act::Pause => cmd("pause"),
+        Act::SkipNext => cmd("skip_next"),
+        Act::SkipPrev => cmd("skip_prev"),
+        Act::Enqueue(uri) => cmd_with("add_to_queue", "uri", json!(uri)),
+        Act::Seek(ms) => cmd_with("seek", "position_ms", json!(ms.max(0.0).round() as u64)),
+        Act::SetVolume(v) => cmd_with("set_volume", "volume", json!(v.clamp(0.0, 100.0).round() as u64)),
+        Act::Activate => cmd("activate"),
+        Act::Shuffle(on) => flag("set_shuffle", on),
+        Act::RepeatTrack(on) => flag("set_repeat_track", on),
+        Act::RepeatContext(on) => flag("set_repeat_context", on),
+        Act::GetQueue => get_queue(),
+        Act::Recommend(_) | Act::Notice(_) => return None,
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn play_list_uses_context_at_start_and_queues_otherwise() {
-        let uris: Vec<String> = (0..30).map(|i| format!("spotify:track:t{i}")).collect();
-        let at_start = to_wire(&PlaybackCommand::PlayList { context_uri: Some("spotify:playlist:p".into()), track_uris: uris.clone(), index: 0 });
-        assert_eq!(at_start.len(), 1);
-        assert_eq!(at_start[0]["uri"], "spotify:playlist:p");
-
-        let mid = to_wire(&PlaybackCommand::PlayList { context_uri: Some("spotify:playlist:p".into()), track_uris: uris.clone(), index: 3 });
-        assert_eq!(mid[0]["command"], "play");
-        assert_eq!(mid[0]["uri"], "spotify:track:t3");
-        assert_eq!(mid.len(), 1 + PLAY_LIST_QUEUE_MAX);
-        assert!(mid[1..].iter().all(|c| c["command"] == "add_to_queue"));
-        assert_eq!(mid[1]["uri"], "spotify:track:t4");
-
-        let q = to_wire(&PlaybackCommand::AddToQueue { uris: vec!["spotify:track:a".into(), "mock:track:b".into()] });
-        assert_eq!(q, vec![json!({"type": "command", "command": "add_to_queue", "uri": "spotify:track:a"})]);
-        let bad = to_wire(&PlaybackCommand::PlayList { context_uri: None, track_uris: vec!["mock:track:1".into()], index: 0 });
-        assert!(bad.is_empty());
-    }
 
     const TRACK: &str = r#"{
       "uri": "spotify:track:1", "entity_type": "track",
@@ -443,19 +393,19 @@ mod tests {
 
     #[test]
     fn builds_wire_commands() {
-        let v = to_wire(&PlaybackCommand::SetVolume { volume: 150.4 });
-        assert_eq!(v[0], json!({"type":"command","command":"set_volume","volume":100}));
-        let v = to_wire(&PlaybackCommand::Seek { position_ms: 1234.6 });
-        assert_eq!(v[0], json!({"type":"command","command":"seek","position_ms":1235}));
-        let v = to_wire(&PlaybackCommand::SetRepeat { mode: RepeatMode::Track });
-        assert_eq!(v[0]["command"], "set_repeat_context");
-        assert_eq!(v[1], json!({"type":"command","command":"set_repeat_track","enabled":true}));
-        let v = to_wire(&PlaybackCommand::Play { uri: None });
-        assert_eq!(v[0], json!({"type":"command","command":"play"}));
+        let wire = |a: Act| to_wire(&a).unwrap();
+        assert_eq!(wire(Act::SetVolume(150.4)), json!({"type":"command","command":"set_volume","volume":100}));
+        assert_eq!(wire(Act::Seek(1234.6)), json!({"type":"command","command":"seek","position_ms":1235}));
+        assert_eq!(wire(Act::RepeatTrack(true)), json!({"type":"command","command":"set_repeat_track","enabled":true}));
+        assert_eq!(wire(Act::Resume), json!({"type":"command","command":"play"}));
+        assert_eq!(wire(Act::Enqueue("spotify:track:a".into())), json!({"type":"command","command":"add_to_queue","uri":"spotify:track:a"}));
+        assert_eq!(to_wire(&Act::Recommend(1)), None);
 
-        let parsed: PlaybackCommand = serde_json::from_str(r#"{"type":"seek","positionMs":42}"#).unwrap();
-        assert_eq!(parsed, PlaybackCommand::Seek { position_ms: 42.0 });
-        let parsed: PlaybackCommand = serde_json::from_str(r#"{"type":"setRepeat","mode":"context"}"#).unwrap();
-        assert_eq!(parsed, PlaybackCommand::SetRepeat { mode: RepeatMode::Context });
+        use crate::providers::playback::{PlaybackCommand, ShuffleMode};
+        let parsed = |s: &str| serde_json::from_str::<PlaybackCommand>(s).unwrap();
+        assert_eq!(parsed(r#"{"type":"seek","positionMs":42}"#), PlaybackCommand::Seek { position_ms: 42.0 });
+        assert_eq!(parsed(r#"{"type":"setRepeat","mode":"context"}"#), PlaybackCommand::SetRepeat { mode: RepeatMode::Context });
+        assert_eq!(parsed(r#"{"type":"setShuffle","mode":"smart"}"#), PlaybackCommand::SetShuffle { mode: ShuffleMode::Smart });
+        assert!(matches!(parsed(r#"{"type":"playList","context":null,"rows":[],"index":null}"#), PlaybackCommand::PlayList { index: None, shuffle: None, .. }));
     }
 }

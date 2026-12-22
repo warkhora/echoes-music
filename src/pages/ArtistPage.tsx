@@ -7,6 +7,7 @@ import { useNav } from "../nav/Navigation";
 import { metadata, useMetadata } from "../providers/metadata";
 import type { AlbumSummary, ArtistPage as ArtistData, MonthlyListeners } from "../providers/metadata/types";
 import { PlayIcon } from "../components/icons";
+import { listened } from "../wrapped/format";
 import { AlbumCard, Notes, PageState, PlayButton, SmartShuffleButton, SourceBadge, TrackTable, formatCount, formatDate } from "./common";
 
 export function useArtist(uri: string | null | undefined, name?: string) {
@@ -28,6 +29,33 @@ export function listenersText(a: ArtistData | null, ml: MonthlyListeners | null 
 
 export const listenersTitle = (ml: MonthlyListeners | null | undefined) =>
   ml ? `#${ml.rank.toLocaleString()} on Spotify by monthly listeners · source: kworb.net, updated daily` : undefined;
+
+const RANGE_TEXT = { short: "over the last four weeks", medium: "over the last six months", long: "over the last year" };
+
+/** Your side of it: how much you play them, and what you've saved. */
+function YouAndArtist({ uri, name }: { uri: string; name: string }) {
+  const { data } = useMetadata(`artist-you:${uri}`, () => metadata.artistAndYou(uri));
+  const { playList } = usePlayer();
+  const [all, setAll] = useState(false);
+  if (!data || (!data.plays && !data.songs.length && !data.albums.length && !data.follows)) return null;
+  const facts = [
+    data.plays > 0 && `You've played ${name} ${data.plays === 1 ? "once" : `${formatCount(data.plays)} times`}, ${listened(data.ms)} in all.`,
+    data.rank && `Number ${data.rank.rank} among your top artists on Spotify ${RANGE_TEXT[data.rank.range]}.`,
+    data.follows && "You follow them on Spotify.",
+  ].filter(Boolean);
+  const songs = all ? data.songs : data.songs.slice(0, 5);
+  return (
+    <section className="you-and">
+      <div className="section-head">
+        <h2 className="section-title">You and {name}</h2>
+        {data.songs.length > 5 && <button className="link-btn" onClick={() => setAll((a) => !a)}>{all ? "Show fewer" : `All ${data.songs.length} songs`}</button>}
+      </div>
+      {facts.length > 0 && <p className="muted">{facts.join(" ")}</p>}
+      {songs.length > 0 && <TrackTable rows={songs} onPlay={(i) => playList(data.songs, i, null)} />}
+      {data.albums.length > 0 && <div className="card-grid">{data.albums.map((a) => <AlbumCard key={a.uri} a={a} />)}</div>}
+    </section>
+  );
+}
 
 const TOP = 10;
 type ReleaseFilter = "all" | "album" | "ep" | "single";
@@ -83,7 +111,7 @@ function LatestRelease({ a }: { a: AlbumSummary }) {
 export function ArtistPage({ uri, title }: { uri: string; title?: string }) {
   const { data, error, loading, reload } = useArtist(uri, title);
   const monthly = useMonthlyListeners(uri);
-  const { playList, playSmart } = usePlayer();
+  const { playList } = usePlayer();
   const [filter, setFilter] = useState<ReleaseFilter>("all");
   const [bioOpen, setBioOpen] = useState(false);
   if (!data) return <PageState loading={loading} error={error} onRetry={reload} />;
@@ -109,8 +137,8 @@ export function ArtistPage({ uri, title }: { uri: string; title?: string }) {
       </header>
 
       <div className="page-actions">
-        <PlayButton onClick={() => play(0)} disabled={!top.length} label={`Play ${data.name}`} />
-        <SmartShuffleButton onClick={() => playSmart(top, null)} disabled={top.length < 2} />
+        <PlayButton onClick={() => playList(top, null, null)} disabled={!top.length} label={`Play ${data.name}`} />
+        <SmartShuffleButton onClick={() => playList(top, null, null, "smart")} disabled={top.length < 2} />
         <SourceBadge source={data.source} />
         {data.genres.slice(0, 4).map((g) => <span key={g} className="chip sq genre">{g}</span>)}
       </div>
@@ -120,7 +148,7 @@ export function ArtistPage({ uri, title }: { uri: string; title?: string }) {
           <h2 className="section-title">Top 10</h2>
           <TrackTable rows={top} onPlay={play} showAlbum={false} emptyText="No songs by this artist have played in Echoes Music yet." />
           {data.source !== "demo" && top.length > 0 && (
-            <p className="muted small table-note">"Plays" counts your listens in Echoes Music. Spotify doesn't share global play counts with apps.</p>
+            <p className="muted small table-note">"Plays" counts your own listens. Spotify doesn't share global play counts with apps.</p>
           )}
         </section>
         {latest && (
@@ -129,6 +157,8 @@ export function ArtistPage({ uri, title }: { uri: string; title?: string }) {
           </aside>
         )}
       </div>
+
+      <YouAndArtist uri={uri} name={data.name} />
 
       {releases.length > 0 && (
         <section>

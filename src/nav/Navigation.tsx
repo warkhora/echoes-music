@@ -12,6 +12,7 @@ export type Route =
   | { name: "playlists" }
   | { name: "settings" }
   | { name: "favorites" }
+  | { name: "wrapped" }
   | { name: "profile" }
   | { name: "user"; uid: string }
   | { name: "playlist"; uri: string }

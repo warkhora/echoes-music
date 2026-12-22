@@ -4,13 +4,13 @@ import { useNav, type Route } from "../nav/Navigation";
 import { usePlaylists } from "../providers/metadata/usePlaylists";
 import { LIKED_SONGS_URI } from "../providers/metadata/types";
 import { describeConnection } from "./connection";
-import { HeartIcon, HomeIcon, LibraryIcon, PlaylistIcon, PlusIcon, SearchIcon, SettingsIcon } from "./icons";
+import { HeartIcon, HomeIcon, LibraryIcon, PlaylistIcon, PlusIcon, SearchIcon, SettingsIcon, WrappedIcon } from "./icons";
 import { useState } from "react";
 import { playlistUri, useLibrary } from "../library/LibraryProvider";
 import { PlaylistArt } from "../pages/common";
 import { PlaylistEditor } from "../pages/LibraryPages";
 
-type TopRoute = "home" | "search" | "library" | "playlists" | "favorites" | "settings";
+type TopRoute = "home" | "search" | "library" | "playlists" | "favorites" | "wrapped" | "settings";
 
 const NAV: { id: TopRoute; label: string; Icon: typeof HomeIcon }[] = [
   { id: "home", label: "Home", Icon: HomeIcon },
@@ -18,6 +18,7 @@ const NAV: { id: TopRoute; label: string; Icon: typeof HomeIcon }[] = [
   { id: "library", label: "Library", Icon: LibraryIcon },
   { id: "playlists", label: "Playlists", Icon: PlaylistIcon },
   { id: "favorites", label: "Favorites", Icon: HeartIcon },
+  { id: "wrapped", label: "Echoes Wrapped", Icon: WrappedIcon },
 ];
 
 function SidebarPlaylists() {

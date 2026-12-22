@@ -11,8 +11,8 @@
     "test:rules": "firebase emulators:exec --only firestore --project demo-echoes-music \"node --test tests/\"",
     "deploy:rules": "firebase deploy --only firestore:rules --project roywegian",
     "test:fade": "node --test tests/fade.test.ts",
-    "test:smart": "node --test tests/smart.test.ts",
-    "test:autoplay": "node --test tests/autoplay.test.ts",
+    "test:wrapped": "node --test tests/wrapped.test.ts",
+    "test:without": "node --test tests/without.test.ts",
     "test:visualizer": "node --test tests/visualizer.test.ts",
     "test:updates": "node --test tests/updates.test.ts tests/release.test.mjs",
     "test:lyrics": "node --test tests/lyrics.test.ts"

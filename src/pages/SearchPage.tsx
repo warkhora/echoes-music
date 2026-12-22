@@ -3,11 +3,11 @@
 import { useEffect, useRef, useState } from "react";
 import { usePlayer } from "../player/PlayerProvider";
 import { metadata, useMetadata } from "../providers/metadata";
-import type { ArtistSummary, SearchResults, TrackRow } from "../providers/metadata/types";
+import type { SearchResults, TrackRow } from "../providers/metadata/types";
 import { useNav } from "../nav/Navigation";
 import { useLibrary } from "../library/LibraryProvider";
 import { CloseIcon, SearchIcon } from "../components/icons";
-import { AlbumCard, Art, Notes, TrackTable, year } from "./common";
+import { AlbumCard, ArtistCard, Art, Notes, TrackTable, year } from "./common";
 import { PeopleResults } from "./PeoplePages";
 
 /** Wait this long after the last key press before asking Spotify. */
@@ -64,17 +64,6 @@ function Songs({ query, results, all, onShowAll }: { query: string; results: Sea
       {all && more && <button className="btn btn-ghost sq show-more" onClick={() => void loadMore()} disabled={busy}>{busy ? "Loading…" : "More songs"}</button>}
       {error && <p className="error">{error}</p>}
     </section>
-  );
-}
-
-function ArtistCard({ a }: { a: ArtistSummary }) {
-  const { navigate } = useNav();
-  return (
-    <button className="card person-card sq" onClick={() => navigate({ name: "artist", uri: a.uri, title: a.name })} title={a.name}>
-      <div className="person-avatar">{a.image ? <img src={a.image} alt="" draggable={false} /> : <span>{a.name.slice(0, 1).toUpperCase()}</span>}</div>
-      <strong>{a.name}</strong>
-      <small>Artist</small>
-    </button>
   );
 }
 

@@ -4,19 +4,16 @@
 //! grows over time; it is only ever as complete as what has played.
 
 use std::collections::{BTreeMap, HashMap};
-use std::time::{Duration, Instant};
-
-use chrono::NaiveDate;
 
 use serde::{Deserialize, Serialize};
 
+use super::listens::Earlier;
 use super::model::{AlbumSummary, ArtistSummary, EntityRef, SearchResults, Source, TrackRow};
 use crate::providers::playback::{PlaybackSnapshot, PlaybackStatus, Track};
 
 const MAX_TRACKS: usize = 20_000;
 const MAX_LIST: usize = 1_000;
 const MAX_RECENT: usize = 50;
-const MAX_DAYS: usize = 800;
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 #[serde(rename_all = "camelCase")]
@@ -38,25 +35,17 @@ pub struct Observed {
     pub albums: HashMap<String, Collection>,
     pub artists: HashMap<String, Collection>,
     pub playlists: HashMap<String, Collection>,
+    /// Your plays per song, kept in step with the listening log (`listens`).
     pub plays: HashMap<String, u32>,
-    /// Track counted as a play most recently (so one listen counts once).
-    last_counted: Option<String>,
     /// Songs that played, most recent first.
     pub recent: Vec<String>,
-    /// Plays per day ("2026-12-21", local time), for the streak.
-    pub days: BTreeMap<String, u32>,
-    /// Time actually listened. None until counted (files from before 0.3.0).
+    /// Before 2.3.0: plays per day, and the time listened. The listening log
+    /// took these over; they're only read once, to start it.
+    days: BTreeMap<String, u32>,
     listened_ms: Option<u64>,
-    /// When the current stretch of playing began, and the most it can last.
-    #[serde(skip)]
-    playing_since: Option<(Instant, Duration)>,
     /// Bumped on every change; used to decide when to save.
     #[serde(skip)]
     pub revision: u64,
-}
-
-fn today() -> NaiveDate {
-    chrono::Local::now().date_naive()
 }
 
 fn push_unique(list: &mut Vec<String>, uri: &str) {
@@ -65,7 +54,7 @@ fn push_unique(list: &mut Vec<String>, uri: &str) {
     }
 }
 
-fn row_from(t: &Track) -> TrackRow {
+pub fn row_from(t: &Track) -> TrackRow {
     TrackRow {
         uri: t.uri.clone(),
         title: t.title.clone(),
@@ -81,69 +70,12 @@ fn row_from(t: &Track) -> TrackRow {
     }
 }
 
-#[derive(Serialize, Clone, Debug, Default)]
-#[serde(rename_all = "camelCase")]
-pub struct ArtistStat {
-    pub uri: String,
-    pub name: String,
-    pub plays: u32,
-}
-
-/// Listening numbers for the Profile page (all counted in Echoes Music).
-#[derive(Serialize, Clone, Debug, Default)]
-#[serde(rename_all = "camelCase")]
-pub struct ProfileStats {
-    pub total_plays: u32,
-    pub tracks_played: u32,
-    pub listening_ms: u64,
-    /// Days in a row with music, up to today (or yesterday, if today is still quiet).
-    pub streak_days: u32,
-    pub plays_today: u32,
-    pub top_tracks: Vec<TrackRow>,
-    pub top_artists: Vec<ArtistStat>,
-}
-
 impl Observed {
-    pub fn stats(&self, top: usize) -> ProfileStats {
-        let mut played: Vec<(&String, u32)> = self.plays.iter().map(|(u, n)| (u, *n)).filter(|(_, n)| *n > 0).collect();
-        played.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
-        let mut artists: HashMap<&str, ArtistStat> = HashMap::new();
-        for (uri, n) in &played {
-            let Some(row) = self.tracks.get(*uri) else { continue };
-            for a in row.artists.iter().filter(|a| !a.uri.is_empty()) {
-                let s = artists.entry(a.uri.as_str()).or_insert_with(|| ArtistStat { uri: a.uri.clone(), name: a.name.clone(), plays: 0 });
-                s.plays += n;
-            }
-        }
-        let mut top_artists: Vec<ArtistStat> = artists.into_values().collect();
-        top_artists.sort_by(|a, b| b.plays.cmp(&a.plays).then(a.name.cmp(&b.name)));
-        top_artists.truncate(top);
-        let top_uris: Vec<String> = played.iter().filter(|(u, _)| self.tracks.contains_key(*u)).take(top).map(|(u, _)| (*u).clone()).collect();
-        ProfileStats {
-            total_plays: played.iter().map(|(_, n)| n).sum(),
-            tracks_played: played.len() as u32,
-            listening_ms: self.listened(Instant::now()),
-            streak_days: self.streak(today()),
-            plays_today: self.days.get(&today().to_string()).copied().unwrap_or(0),
-            top_tracks: self.rows(&top_uris),
-            top_artists,
-        }
-    }
-
-    /// Older versions only counted plays: plays × song length is the best guess for those.
-    fn estimated_ms(&self) -> u64 {
-        self.plays.iter().filter_map(|(u, n)| self.tracks.get(u).map(|t| t.duration_ms * *n as u64)).sum()
-    }
-
-    fn listened(&self, now: Instant) -> u64 {
-        let current = self.playing_since.map(|(at, most)| now.saturating_duration_since(at).min(most).as_millis() as u64).unwrap_or(0);
-        self.listened_ms.unwrap_or_else(|| self.estimated_ms()) + current
-    }
-
-    fn streak(&self, today: NaiveDate) -> u32 {
-        let played = |d: NaiveDate| self.days.contains_key(&d.to_string());
-        let start = if played(today) { Some(today) } else { today.pred_opt().filter(|d| played(*d)) };
-        std::iter::successors(start, |d| d.pred_opt()).take_while(|d| played(*d)).count() as u32
+    /// What was counted here before the listening log existed.
+    pub fn earlier(&self) -> Earlier {
+        // The oldest versions only counted plays: plays × song length is the best guess for those.
+        let guess = || self.plays.iter().filter_map(|(u, n)| self.tracks.get(u).map(|t| t.duration_ms * u64::from(*n))).sum();
+        Earlier { plays: self.plays.clone(), days: self.days.clone(), listened_ms: self.listened_ms.unwrap_or_else(guess) }
     }
 
     /// Songs that played, most recent first, without repeats.
@@ -188,15 +120,7 @@ impl Observed {
 
     /// Learns from one playback snapshot.
     pub fn observe(&mut self, s: &PlaybackSnapshot) {
-        self.observe_at(s, Instant::now(), today());
-    }
-
-    fn observe_at(&mut self, s: &PlaybackSnapshot, now: Instant, today: NaiveDate) {
         let before = self.revision;
-        // Close the stretch of playing since the last snapshot, and start the next.
-        self.listened_ms = Some(self.listened(now));
-        self.playing_since = s.track.as_ref().filter(|_| s.status == PlaybackStatus::Playing).map(|t| (now, Duration::from_millis(t.duration_ms.max(0.0) as u64)));
-
         for t in s.track.iter().chain(s.queue.iter().map(|q| &q.track)).chain(s.history.iter().map(|q| &q.track)) {
             self.add_track(t);
         }
@@ -214,7 +138,7 @@ impl Observed {
                 .rev()
                 .filter(|q| q.source == "context")
                 .map(|q| &q.track)
-                .chain(s.track.iter())
+                .chain(s.track.iter().filter(|_| s.track_source.is_empty() || s.track_source == "context"))
                 .chain(s.queue.iter().filter(|q| q.source == "context").map(|q| &q.track));
             for t in from_context {
                 if t.uri.starts_with("spotify:track:") {
@@ -226,20 +150,10 @@ impl Observed {
             }
         }
 
-        // Count a play once per listen, when it actually starts playing.
-        if let Some(t) = &s.track {
-            if s.status == PlaybackStatus::Playing && self.last_counted.as_deref() != Some(t.uri.as_str()) {
-                *self.plays.entry(t.uri.clone()).or_insert(0) += 1;
-                self.last_counted = Some(t.uri.clone());
-                self.recent.retain(|u| u != &t.uri);
-                self.recent.insert(0, t.uri.clone());
-                self.recent.truncate(MAX_RECENT);
-                *self.days.entry(today.to_string()).or_insert(0) += 1;
-                while self.days.len() > MAX_DAYS {
-                    self.days.pop_first();
-                }
-                self.revision += 1;
-            }
+        if let Some(t) = s.track.as_ref().filter(|t| s.status == PlaybackStatus::Playing && self.recent.first() != Some(&t.uri)) {
+            self.recent.retain(|u| u != &t.uri);
+            self.recent.insert(0, t.uri.clone());
+            self.recent.truncate(MAX_RECENT);
         }
         // Collections can change without a new track, so always mark dirty;
         // the service throttles saving.
@@ -313,7 +227,7 @@ mod tests {
     }
 
     #[test]
-    fn learns_catalog_and_counts_each_listen_once() {
+    fn learns_the_catalog_and_what_played_last() {
         let mut o = Observed::default();
         let mut s = PlaybackSnapshot {
             status: PlaybackStatus::Playing,
@@ -323,8 +237,7 @@ mod tests {
             ..Default::default()
         };
         o.observe(&s);
-        o.observe(&s); // same listen, more events
-        assert_eq!(o.plays_of("spotify:track:t1"), 1);
+        o.observe(&s); // the same song, more events
         assert_eq!(o.albums["spotify:album:al1"].tracks.len(), 2);
         assert_eq!(o.artists["spotify:artist:a1"].albums, vec!["spotify:album:al1".to_string()]);
         assert_eq!(o.playlists["spotify:playlist:p1"].tracks, vec!["spotify:track:t1".to_string(), "spotify:track:t2".to_string()]);
@@ -333,39 +246,13 @@ mod tests {
         o.observe(&s);
         s.track = Some(track("t1", "al1"));
         o.observe(&s);
-        assert_eq!(o.plays_of("spotify:track:t1"), 2, "a second listen later counts again");
         assert_eq!(o.recent, vec!["spotify:track:t1".to_string(), "spotify:track:t2".to_string()], "most recent first, no repeats");
     }
 
     #[test]
-    fn counts_time_listened_not_song_length() {
-        let mut o = Observed::default();
-        let day = NaiveDate::from_ymd_opt(2026, 12, 21).unwrap();
-        let start = Instant::now();
-        let at = |ms: u64| start + Duration::from_millis(ms);
-        let mut s = PlaybackSnapshot { status: PlaybackStatus::Playing, track: Some(track("t1", "al1")), ..Default::default() };
-        o.observe_at(&s, at(0), day);
-        s.status = PlaybackStatus::Paused;
-        o.observe_at(&s, at(400), day);
-        o.observe_at(&s, at(90_000), day); // paused: nothing counts
-        assert_eq!(o.listened(at(90_000)), 400);
-        s.status = PlaybackStatus::Playing;
-        o.observe_at(&s, at(90_000), day);
-        // The PC slept: never more than the song's own length (1 s here).
-        assert_eq!(o.listened(at(9_000_000)), 1_400);
-    }
-
-    #[test]
-    fn streak_counts_days_in_a_row() {
-        let day = |d: u32| NaiveDate::from_ymd_opt(2026, 12, d).unwrap();
-        let mut o = Observed::default();
-        assert_eq!(o.streak(day(21)), 0);
-        for d in [15, 18, 19, 20] {
-            o.days.insert(day(d).to_string(), 1);
-        }
-        assert_eq!(o.streak(day(21)), 3, "today can still be quiet");
-        o.days.insert(day(21).to_string(), 1);
-        assert_eq!(o.streak(day(21)), 4);
-        assert_eq!(o.streak(day(23)), 0, "a missed day ends it");
+    fn hands_its_old_counts_to_the_log() {
+        let old = r#"{"tracks":{},"plays":{"spotify:track:t1":4},"days":{"2026-12-21":4},"listenedMs":9000,"lastCounted":"spotify:track:t1"}"#;
+        let e = serde_json::from_str::<Observed>(old).unwrap().earlier();
+        assert_eq!((e.plays["spotify:track:t1"], e.days["2026-12-21"], e.listened_ms), (4, 4, 9000));
     }
 }

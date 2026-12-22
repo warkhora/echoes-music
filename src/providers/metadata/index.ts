@@ -6,7 +6,7 @@ import { listen } from "@tauri-apps/api/event";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { inTauri } from "../playback/soloist";
 import { demo } from "./demo";
-import type { AlbumPage, ArtistPage, Listening, Lyrics, MonthlyListeners, LyricsQuery, MetadataSettings, Picks, PlaylistPage, PlaylistsResult, ProfileStats, Recommendations, RecommendRequest, SearchResults, TrackPage, WebStatus } from "./types";
+import type { AlbumPage, ArtistAndYou, ArtistPage, GenreShare, SpotifyRange, SpotifySaved, SpotifyTopLists, Wrapped, WrappedPeriod, Listening, Lyrics, MonthlyListeners, LyricsQuery, MetadataSettings, Picks, PlaylistPage, PlaylistsResult, ProfileStats, Recommendations, RecommendRequest, SearchResults, TrackPage, WebStatus } from "./types";
 
 const isDemo = (uri: string) => uri.startsWith("mock:");
 const FRESH_MS = 2 * 60_000;
@@ -39,6 +39,14 @@ export const metadata = {
   profileStats: (): Promise<ProfileStats> =>
     inTauri ? invoke<ProfileStats>("metadata_profile_stats") : Promise.resolve({ totalPlays: 0, tracksPlayed: 0, listeningMs: 0, streakDays: 0, playsToday: 0, topTracks: [], topArtists: [] }),
   listening: (): Promise<Listening> => (inTauri ? invoke<Listening>("metadata_listening") : Promise.resolve(demo.listening())),
+  /** Echoes Wrapped; `back` = 1 is the week, month or year before this one. */
+  wrapped: (period: WrappedPeriod, back: number, demoMode: boolean): Promise<Wrapped> => (demoMode ? Promise.resolve(demo.wrapped(period, back)) : call("metadata_wrapped", { period, back })),
+  wrappedGenres: (period: WrappedPeriod, back: number, demoMode: boolean): Promise<GenreShare[]> => (demoMode ? Promise.resolve(demo.genres()) : call("metadata_wrapped_genres", { period, back })),
+  /** Pictures by artist link; artists without one are left out. */
+  artistImages: (uris: string[]): Promise<Record<string, string>> => (inTauri ? invoke<Record<string, string>>("metadata_artist_images", { uris }) : Promise.resolve({})),
+  artistAndYou: (uri: string): Promise<ArtistAndYou> => (isDemo(uri) ? Promise.resolve(demo.artistAndYou(uri)) : call("metadata_artist_and_you", { uri })),
+  spotifyTop: (range: SpotifyRange, demoMode: boolean): Promise<SpotifyTopLists> => (demoMode ? Promise.resolve(demo.spotifyTop()) : call("spotify_web_top", { range })),
+  spotifySaved: (): Promise<SpotifySaved> => (inTauri ? invoke<SpotifySaved>("spotify_web_saved") : Promise.resolve({ albums: [], artists: [] })),
   picks: (demoMode: boolean): Promise<Picks> => (demoMode ? Promise.resolve(demo.picks()) : call("metadata_picks")),
   /** Echoes' own recommendations, never with a song from the active playlist or queue. */
   recommend: (request: RecommendRequest, demoMode: boolean): Promise<Recommendations> => (demoMode ? Promise.resolve(demo.recommend(request)) : call("recommend_songs", { request })),
@@ -68,6 +76,9 @@ export const metadata = {
   webSignIn: () => call<WebStatus>("spotify_web_sign_in").finally(forgetConnection),
   webSignOut: () => call<WebStatus>("spotify_web_sign_out").finally(forgetConnection),
 };
+
+/** Saved albums and followed artists; empty until Spotify is connected. */
+export const useSpotifySaved = () => useMetadata("spotify:library", () => metadata.spotifySaved()).data;
 
 // ---------- Small page cache + hook ----------
 

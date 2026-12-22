@@ -84,7 +84,9 @@ export class MockPlayer implements PlaybackBackend {
       position: { positionMs: 42_000, timestampMs: Date.now(), speed: 0 },
       volume: 80,
       isActive: true,
+      trackSource: "context",
       shuffle: false,
+      shuffleMode: "off",
       repeat: "off",
       capabilities: { play: true, pause: true, seek: true, skipNext: true, skipPrev: true, shuffle: true, repeat: true },
       queue: [],
@@ -125,7 +127,7 @@ export class MockPlayer implements PlaybackBackend {
     this.order = tracks;
     this.queued = 0;
     this.index = Math.max(0, Math.min(startAt, tracks.length - 1));
-    this.state = { ...this.state, context, shuffle: false };
+    this.state = { ...this.state, context, shuffle: false, shuffleMode: "off" };
     this.load(true);
   }
 
@@ -214,14 +216,16 @@ export class MockPlayer implements PlaybackBackend {
         this.set({ volume: Math.max(0, Math.min(100, Math.round(cmd.volume))) });
         break;
       case "setShuffle": {
+        const on = cmd.mode !== "off";
         const current = this.order[this.index];
-        const rest = MOCK_TRACKS.filter((t) => t !== current);
-        if (cmd.enabled) rest.sort(() => Math.random() - 0.5);
+        const rest = this.order.filter((_, i) => i !== this.index);
+        if (on) rest.sort(() => Math.random() - 0.5);
+        else rest.sort((a, b) => MOCK_TRACKS.indexOf(a) - MOCK_TRACKS.indexOf(b));
         this.order = [current, ...rest];
         this.queued = 0;
         this.index = 0;
         this.refreshQueue();
-        this.set({ shuffle: cmd.enabled });
+        this.set({ shuffle: on, shuffleMode: cmd.mode });
         break;
       }
       case "setRepeat":
@@ -231,7 +235,7 @@ export class MockPlayer implements PlaybackBackend {
         break;
       case "addToQueue": {
         // Demo: queued songs play after the current one, in the order added.
-        const tracks = cmd.uris.map((u) => MOCK_TRACKS.find((t) => t.uri === u)).filter((t): t is Track => !!t);
+        const tracks = cmd.rows.map((r) => MOCK_TRACKS.find((t) => t.uri === r.uri)).filter((t): t is Track => !!t);
         const at = this.index + 1 + this.queued;
         this.order = [...this.order.slice(0, at), ...tracks, ...this.order.slice(at)];
         this.queued += tracks.length;
@@ -239,6 +243,32 @@ export class MockPlayer implements PlaybackBackend {
         this.set({});
         break;
       }
+      case "skipTo": {
+        const i = this.state.queue.findIndex((q) => q.uid === cmd.uid);
+        if (i < 0) break;
+        this.index += i + 1;
+        this.queued -= i + 1;
+        this.load(playing);
+        break;
+      }
+      case "removeFromQueue": {
+        const i = this.state.queue.findIndex((q) => q.uid === cmd.uid);
+        if (i < 0) break;
+        this.order = this.order.filter((_, n) => n !== this.index + 1 + i);
+        if (i < this.queued) this.queued--;
+        this.refreshQueue();
+        this.set({});
+        break;
+      }
+      case "clearQueue":
+        this.order = [...this.order.slice(0, this.index + 1), ...this.order.slice(this.index + 1 + this.queued)];
+        this.queued = 0;
+        this.refreshQueue();
+        this.set({});
+        break;
+      case "setPrefs":
+      case "playList": // (see playTracks)
+        break;
     }
   }
 }

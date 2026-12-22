@@ -1,26 +1,21 @@
 ﻿// Player state for the whole UI. Picks the live Soloist backend when it's
 // connected, paired and has something loaded; otherwise the mock player.
 // Components only see the normalized snapshot and these actions.
+//
+// Nothing here (or anywhere in the frontend) chooses the next song: actions say
+// what you want, and Rust's soloist/conductor.rs decides what plays when.
 import { createContext, useCallback, useContext, useEffect, useMemo, useReducer, useRef, useState, type ReactNode } from "react";
 import { FadeController } from "./fade";
 import { MOCK_TRACKS, MockPlayer, type MockPlaylist } from "../providers/playback/mock";
 import type { TrackRow } from "../providers/metadata/types";
 import { uriKind } from "../providers/metadata/types";
-import { rowFromTrack } from "../providers/metadata/demo";
 import { inTauri, soloist, soloistBackend } from "../providers/playback/soloist";
-
-/** Rust's PLAY_LIST_QUEUE_MAX: songs queued after the first by `playList`. */
-const PLAY_QUEUE_FIRST = 20;
-import type { ConnectionInfo, PlaybackBackend, PlaybackCommand, PlaybackSnapshot, RepeatMode } from "../providers/playback/types";
-import { smartOrder, smartWeight, useLibrary } from "../library/LibraryProvider";
-import { autoplayPlan, without } from "../library/autoplay";
-import { buildRequest, neverNow } from "../library/recommend";
+import type { ConnectionInfo, PlaybackBackend, PlaybackCommand, PlaybackSnapshot, RepeatMode, ShuffleMode } from "../providers/playback/types";
+import { rowFromSaved, useLibrary, type SavedTrack } from "../library/LibraryProvider";
 import { metadata } from "../providers/metadata";
 
 export type PlayerMode = "live" | "mock";
-/** off → Spotify's shuffle → Echoes Smart Shuffle → off. */
-export type ShuffleMode = "off" | "shuffle" | "smart";
-type PlayContext = { uri: string; name: string; playable: boolean } | null;
+type PlayContext = { uri: string; name: string } | null;
 
 interface PlayerContextValue {
   mode: PlayerMode;
@@ -37,69 +32,56 @@ interface PlayerContextValue {
   seek: (positionMs: number) => void;
   setVolume: (volume: number) => void;
   toggleMute: () => void;
-  setShuffle: (enabled: boolean) => void;
   shuffleMode: ShuffleMode;
   cycleShuffle: () => void;
   cycleRepeat: () => void;
-  /** Start `rows` in Smart Shuffle order (whatever the shuffle mode). */
-  playSmart: (rows: TrackRow[], context?: PlayContext) => void;
-  addToQueue: (rows: { uri: string }[]) => void;
-  /** Play a whole album/playlist from Spotify, in its own order. */
+  addToQueue: (tracks: SavedTrack[]) => void;
+  /** Play a whole album or playlist by its link. */
   playUri: (uri: string) => void;
-  /** Skip ahead to the `index`-th song in the queue. */
-  skipTo: (index: number) => void;
+  /** Jump to a song in the queue. */
+  skipTo: (uid: string) => void;
+  removeFromQueue: (uid: string) => void;
+  /** Forget the songs you queued (the playing list stays). */
+  clearQueue: () => void;
   skipDisliked: boolean;
   setSkipDisliked: (on: boolean) => void;
   /** When the music runs out, Echoes' own recommendations go on. */
   autoplay: boolean;
   setAutoplay: (on: boolean) => void;
-  /** This queued song was added by Echoes' recommendations. */
-  isRecommended: (uri: string) => boolean;
   notify: (message: string) => void;
   activate: () => void;
   playMockPlaylist: (p: MockPlaylist, startAt?: number) => void;
-  /** Click-to-play: start `rows` at `index`, from `context` (a playlist/album) when given. */
-  playList: (rows: TrackRow[], index: number, context?: PlayContext) => void;
+  /**
+   * Play `rows` from `index`, or all of them (null: from the top, or from a random
+   * song when shuffle is on). `shuffle` overrides the shuffle button for this list.
+   */
+  playList: (rows: TrackRow[], index: number | null, context?: PlayContext, shuffle?: ShuffleMode) => void;
 }
 
 const PlayerContext = createContext<PlayerContextValue | null>(null);
 const OWN_VOLUME_GUARD_MS = 900;
 const isPlayingStatus = (s: PlaybackSnapshot) => s.status === "playing" || s.status === "buffering";
+const NEXT_SHUFFLE: Record<ShuffleMode, ShuffleMode> = { off: "shuffle", shuffle: "smart", smart: "off" };
 const NEXT_REPEAT: Record<RepeatMode, RepeatMode> = { off: "context", context: "track", track: "off" };
 const PAUSE_CONFIRM_TIMEOUT_MS = 1500;
 const SMART_KEY = "echoes.smartShuffle";
 const SKIP_DISLIKED_KEY = "echoes.skipDisliked";
-/** Smart Shuffle keeps at least this many of its songs queued in Soloist. */
-const SMART_QUEUE_LOW = 5;
-const SMART_TOP_UP = 10;
-const SKIP_GAP_MS = 260;
 const AUTOPLAY_KEY = "echoes.autoplay";
-/** Recommendations fetched at once, and added to the queue at a time. */
-const AUTOPLAY_FETCH = 12;
-const AUTOPLAY_ADD = 3;
-const AUTOPLAY_RETRY_MS = 60_000;
-
-/** What the user started: recommendations suit it, and never repeat it. */
-interface ActiveList {
-  uri: string | null;
-  rows: TrackRow[];
-}
-
-interface SmartSession {
-  order: string[];
-  /** Next index in `order` not yet sent to Soloist. */
-  next: number;
-}
+/** Library songs sent along for "never recommend these". */
+const MAX_LIBRARY = 5000;
+const PREFS_DELAY_MS = 400;
 
 /** Shown while Soloist is paired but hasn't reported a playback state yet. */
 const EMPTY_LIVE: PlaybackSnapshot = {
   status: "idle",
   track: null,
+  trackSource: "context",
   context: null,
   position: { positionMs: 0, timestampMs: 0, speed: 0 },
   volume: 80,
   isActive: false,
   shuffle: false,
+  shuffleMode: "off",
   repeat: "off",
   capabilities: { play: true, pause: false, seek: false, skipNext: false, skipPrev: false, shuffle: false, repeat: false },
   queue: [],
@@ -114,20 +96,8 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   const [error, setError] = useState<string | null>(null);
   const [, rerender] = useReducer((n: number) => n + 1, 0);
   const library = useLibrary();
-  const libraryRef = useRef(library);
-  libraryRef.current = library;
-  const [smartOn, setSmartOn] = useState(() => localStorage.getItem(SMART_KEY) === "true");
   const [skipDisliked, setSkipDislikedState] = useState(() => localStorage.getItem(SKIP_DISLIKED_KEY) !== "false");
-  const smartSession = useRef<SmartSession | null>(null);
   const [autoplay, setAutoplayState] = useState(() => localStorage.getItem(AUTOPLAY_KEY) !== "false");
-  const active = useRef<ActiveList>({ uri: null, rows: [] });
-  const recommended = useRef({ list: [] as TrackRow[], added: [] as TrackRow[], loading: false, retryAt: 0, session: 0 });
-  /** New music was chosen: forget the recommendations for the last one. */
-  function setActive(uri: string | null, rows: TrackRow[]) {
-    active.current = { uri, rows };
-    recommended.current = { list: [], added: [], loading: false, retryAt: 0, session: recommended.current.session + 1 };
-  }
-  useEffect(() => localStorage.setItem(SMART_KEY, String(smartOn)), [smartOn]);
 
   // ---- Sources ----
   useEffect(() => mock.subscribe(setMockSnap), [mock]);
@@ -250,102 +220,57 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     return () => clearTimeout(t);
   }, [mode, hasLiveState, fade.volume, fade.isFading]);
 
-  // ---- Listening memory, dislikes and Smart Shuffle top-ups ----
+  // ---- What the queue control (Rust) needs to know ----
   const currentUri = snapshot.track?.uri ?? null;
   const playingNow = isPlayingStatus(snapshot);
-  const skippedFor = useRef<string | null>(null);
   useEffect(() => {
-    if (!currentUri || !playingNow) return;
-    library.noteRecent(currentUri);
-    if (skipDisliked && library.prefOf(currentUri) === "dislike" && skippedFor.current !== currentUri && snapshot.capabilities.skipNext) {
-      skippedFor.current = currentUri;
-      showError("Skipped a song you disliked.");
-      void send({ type: "next" });
-    }
+    if (currentUri && playingNow) library.noteRecent(currentUri);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [currentUri, playingNow]);
 
-  const lastTopUp = useRef(0);
+  const { favorites, playlists, disliked, recent } = library;
   useEffect(() => {
-    const s = smartSession.current;
-    if (!s || mode !== "live" || s.next >= s.order.length) return;
-    const ours = snapshot.queue.filter((q) => q.source === "queue").length;
-    if (ours >= SMART_QUEUE_LOW || Date.now() - lastTopUp.current < 4000) return;
-    lastTopUp.current = Date.now();
-    const uris = s.order.slice(s.next, s.next + SMART_TOP_UP);
-    s.next += uris.length;
-    void send({ type: "addToQueue", uris });
-  }, [snapshot.queue, mode, send]);
+    if (!inTauri) return;
+    const t = setTimeout(() => {
+      const songs = playlists.flatMap((p) => p.tracks).slice(0, MAX_LIBRARY);
+      const prefs = { autoplay, skipDisliked, favorites: favorites.slice(0, MAX_LIBRARY).map(rowFromSaved), library: songs.map(rowFromSaved), disliked, recent };
+      void soloistBackend.send({ type: "setPrefs", prefs }).catch(() => {});
+    }, PREFS_DELAY_MS);
+    return () => clearTimeout(t);
+  }, [autoplay, skipDisliked, favorites, playlists, disliked, recent]);
 
-  // ---- Autoplay: Echoes' own recommendations once the music runs out ----
+  // Smart Shuffle was remembered here before 2.3; the queue control keeps it now.
   useEffect(() => {
-    const r = recommended.current;
-    if (!autoplay || mode !== "live" || !playingNow || !currentUri || snapshot.repeat !== "off") return;
-    const s = smartSession.current;
-    if (s && s.next < s.order.length) return; // the playlist itself isn't finished
-    const plan = autoplayPlan(snapshot.queue);
-    if (plan === "none") return;
-    const list = active.current;
-    const contextUri = list.uri ?? snapshot.context?.uri ?? null;
-    if (plan === "add" && r.list.length && Date.now() - lastTopUp.current > 4000) {
-      const never = neverNow(libraryRef.current, snapshot);
-      const ok = without(r.list, [...list.rows, ...r.added, ...never.songs], never.uris);
-      const next = ok.slice(0, AUTOPLAY_ADD);
-      r.list = ok.slice(AUTOPLAY_ADD);
-      if (next.length) {
-        lastTopUp.current = Date.now();
-        r.added = [...r.added, ...next];
-        void send({ type: "addToQueue", uris: next.map((t) => t.uri) });
-      }
-    }
-    if (r.list.length || r.loading || Date.now() < r.retryAt) return;
-    r.loading = true;
-    // Without a list of its own (started in Spotify), go by the song that's playing.
-    const rows = list.rows.length ? list.rows : snapshot.track ? [rowFromTrack(snapshot.track, 0)] : [];
-    metadata
-      .recommend(buildRequest(libraryRef.current, snapshot, { contextUri, rows, limit: AUTOPLAY_FETCH, avoid: r.added }), false)
-      .then((x) => x.songs.map((y) => y.track), () => [])
-      .then((tracks) => {
-        if (recommended.current.session !== r.session) return; // something else plays now
-        r.loading = false;
-        r.list = tracks;
-        r.retryAt = tracks.length ? 0 : Date.now() + AUTOPLAY_RETRY_MS;
-        rerender();
-      });
-    // rerender() runs this again when recommendations arrive.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [snapshot.queue, currentUri, playingNow, snapshot.repeat, mode, autoplay, recommended.current.list]);
+    if (mode !== "live" || localStorage.getItem(SMART_KEY) === null) return;
+    if (localStorage.getItem(SMART_KEY) === "true") void send({ type: "setShuffle", mode: "smart" });
+    localStorage.removeItem(SMART_KEY);
+  }, [mode, send]);
 
-  /** Plays `order` (already arranged) from its first song. */
-  function startOrder(rows: TrackRow[], ctx: PlayContext, smart: boolean) {
-    if (!rows.length) return;
-    const first = rows[0];
-    if (first.uri.startsWith("mock:")) {
+  function playList(rows: TrackRow[], index: number | null, context: PlayContext = null, shuffle?: ShuffleMode) {
+    const row = rows[index ?? 0];
+    if (!row) return;
+    const ctx = context ? { uri: context.uri, kind: uriKind(context.uri) ?? "playlist", name: context.name } : null;
+    if (row.uri.startsWith("mock:")) {
       if (mode === "live") return showError("That's a demo song. Open one of your own playlists to play it on Spotify.");
       const tracks = rows.map((r) => MOCK_TRACKS.find((t) => t.uri === r.uri)).filter((t) => !!t);
-      const c = ctx ? { uri: ctx.uri, kind: uriKind(ctx.uri) ?? "playlist", name: ctx.name } : null;
-      smartSession.current = null;
-      mock.playTracks(tracks, 0, c);
+      mock.playTracks(tracks, tracks.findIndex((t) => t.uri === row.uri), ctx);
+      if (shuffle && shuffle !== "off") void mock.send({ type: "setShuffle", mode: shuffle });
       return;
     }
     if (mode !== "live") return showError("Connect Spotify Soloist to play Spotify songs.");
-    setActive(ctx?.uri ?? null, rows);
-    const uris = rows.filter((r) => r.playable).map((r) => r.uri);
-    if (!uris.length) return showError("Spotify says these songs aren't available to play.");
-    if (smart) {
-      // Soloist can queue but not replace a queue, so Smart Shuffle feeds it in batches.
-      if (snapshot.shuffle) void send({ type: "setShuffle", enabled: false });
-      smartSession.current = { order: uris, next: Math.min(uris.length, 1 + PLAY_QUEUE_FIRST) };
-      lastTopUp.current = Date.now();
-    } else smartSession.current = null;
-    void send({ type: "playList", contextUri: null, trackUris: uris, index: 0 });
+    void send({ type: "playList", context: ctx, rows, index, shuffle: shuffle ?? null });
   }
 
-  function arrangeSmart(rows: TrackRow[], first?: TrackRow): TrackRow[] {
-    const lib = libraryRef.current;
-    const rest = rows.filter((r) => r !== first);
-    const ordered = smartOrder(rest, (u) => smartWeight(u, lib.prefOf, lib.recent));
-    return first ? [first, ...ordered] : ordered;
+  /** With its songs when Echoes can read them, so Echoes keeps the order; else Spotify runs it. */
+  async function playUri(uri: string) {
+    if (mode !== "live") return showError("Connect Spotify Soloist to play Spotify music.");
+    const kind = uriKind(uri);
+    const page =
+      kind === "album" ? await metadata.album(uri).then((p) => ({ ...p, name: p.album.name }), () => null)
+      : kind === "playlist" ? await metadata.playlist(uri).then((p) => ({ ...p, name: p.playlist.name }), () => null)
+      : null;
+    if (page?.source === "spotify" && page.tracks.length) return playList(page.tracks, null, { uri, name: page.name });
+    void send({ type: "play", uri });
   }
 
   const muteMemory = useRef(80);
@@ -387,41 +312,20 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
         }
         rerender();
       },
-      setShuffle: (enabled) => void send({ type: "setShuffle", enabled }),
-      shuffleMode: smartOn ? "smart" : snapshot.shuffle ? "shuffle" : "off",
-      cycleShuffle: () => {
-        if (smartOn) {
-          setSmartOn(false);
-          smartSession.current = null;
-          return;
-        }
-        if (!snapshot.shuffle) return void send({ type: "setShuffle", enabled: true });
-        void send({ type: "setShuffle", enabled: false });
-        setSmartOn(true);
-        showError("Smart Shuffle is on: it starts with the next playlist, album or Favorites you play.");
-      },
-      playSmart: (rows, context) => startOrder(arrangeSmart(rows), context ?? null, true),
-      playUri: (uri) => {
-        if (mode !== "live") return showError("Connect Spotify Soloist to play Spotify music.");
-        smartSession.current = null;
-        setActive(uri, []);
-        void send({ type: "play", uri });
-      },
+      shuffleMode: snapshot.shuffleMode,
+      cycleShuffle: () => void send({ type: "setShuffle", mode: NEXT_SHUFFLE[snapshot.shuffleMode] }),
+      playUri: (uri) => void playUri(uri),
       addToQueue: (items) => {
-        const uris = items.map((i) => i.uri);
+        const rows = items.map(rowFromSaved);
+        const uris = rows.map((i) => i.uri);
         if (!uris.length) return;
         if (mode === "live" && !uris.some((u) => u.startsWith("spotify:track:"))) return showError("Only Spotify songs can be queued.");
         if (mode === "mock" && !uris.some((u) => u.startsWith("mock:"))) return showError("Connect Spotify Soloist to queue Spotify songs.");
-        void send({ type: "addToQueue", uris }).then(() => showError(uris.length === 1 ? "Added to queue." : `Added ${uris.length} songs to the queue.`));
+        void send({ type: "addToQueue", rows }).then(() => showError(uris.length === 1 ? "Added to queue." : `Added ${uris.length} songs to the queue.`));
       },
-      skipTo: (index) => {
-        void (async () => {
-          for (let i = 0; i <= index; i++) {
-            await send({ type: "next" });
-            if (i < index) await new Promise((r) => setTimeout(r, SKIP_GAP_MS));
-          }
-        })();
-      },
+      skipTo: (uid) => void send({ type: "skipTo", uid }),
+      removeFromQueue: (uid) => void send({ type: "removeFromQueue", uid }),
+      clearQueue: () => void send({ type: "clearQueue" }),
       skipDisliked,
       setSkipDisliked: (on) => {
         setSkipDislikedState(on);
@@ -432,7 +336,6 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
         setAutoplayState(on);
         localStorage.setItem(AUTOPLAY_KEY, String(on));
       },
-      isRecommended: (uri) => recommended.current.added.some((t) => t.uri === uri),
       notify: showError,
       cycleRepeat: () => void send({ type: "setRepeat", mode: NEXT_REPEAT[snapshot.repeat] }),
       activate: () => void send({ type: "activate" }),
@@ -440,40 +343,11 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
         if (mode !== "mock") return;
         mock.playPlaylist(p, startAt);
       },
-      playList: (rows, index, context) => {
-        const row = rows[index];
-        if (!row) return;
-        if (smartOn) return startOrder(arrangeSmart(rows, row), context ?? null, true);
-        smartSession.current = null;
-        const isDemoRow = row.uri.startsWith("mock:");
-        if (isDemoRow) {
-          if (mode === "live") return showError("That's a demo song. Open one of your own playlists to play it on Spotify.");
-          const tracks = rows.map((r) => MOCK_TRACKS.find((t) => t.uri === r.uri)).filter((t) => !!t);
-          const start = tracks.findIndex((t) => t.uri === row.uri);
-          const ctx = context ? { uri: context.uri, kind: uriKind(context.uri) ?? "playlist", name: context.name } : null;
-          mock.playTracks(tracks, start, ctx);
-          return;
-        }
-        if (mode !== "live") return showError("Connect Spotify Soloist to play Spotify songs.");
-        if (!row.playable) return showError("Spotify says this song isn't available to play.");
-        const playable = rows.filter((r) => r.playable);
-        const at = playable.indexOf(row);
-        // The context can only be used when it starts at the first playable song.
-        const contextUri = context?.playable && at === 0 && rows.indexOf(row) === 0 ? context.uri : null;
-        setActive(context?.uri ?? null, rows);
-        const uris = playable.map((r) => r.uri);
-        // Without a context only the first songs are queued at once; the rest follow as they play.
-        if (!contextUri) {
-          const order = uris.slice(at);
-          smartSession.current = { order, next: Math.min(order.length, 1 + PLAY_QUEUE_FIRST) };
-          lastTopUp.current = Date.now();
-        }
-        void send({ type: "playList", contextUri, trackUris: uris, index: at });
-      },
+      playList,
     }),
     // fade's fields are read on every render (rerender() is called when they change)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [mode, snapshot, connection, error, fade.isFading, fade.isPlaying, fade.volume, smartOn, skipDisliked, autoplay],
+    [mode, snapshot, connection, error, fade.isFading, fade.isPlaying, fade.volume, skipDisliked, autoplay],
   );
 
   return <PlayerContext.Provider value={value}>{children}</PlayerContext.Provider>;

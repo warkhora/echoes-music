@@ -1,7 +1,11 @@
 // Normalized playback model. Mirrors src-tauri/src/providers/playback.rs.
 
+import type { TrackRow } from "../metadata/types";
+
 export type PlaybackStatus = "idle" | "playing" | "paused" | "buffering";
 export type RepeatMode = "off" | "context" | "track";
+/** off → any order → Echoes Smart Shuffle → off. */
+export type ShuffleMode = "off" | "shuffle" | "smart";
 
 export interface NamedRef {
   name: string;
@@ -45,6 +49,7 @@ export interface Capabilities {
 
 export interface QueueItem {
   uid: string;
+  /** context (the list) · queue (added by you) · recommended (picked by Echoes) · history */
   source: string;
   track: Track;
 }
@@ -52,12 +57,15 @@ export interface QueueItem {
 export interface PlaybackSnapshot {
   status: PlaybackStatus;
   track: Track | null;
+  /** Where the current song came from; the same words as QueueItem.source. */
+  trackSource: string;
   context: PlaybackContext | null;
   position: PositionAnchor;
   /** 0..100 */
   volume: number;
   isActive: boolean;
   shuffle: boolean;
+  shuffleMode: ShuffleMode;
   repeat: RepeatMode;
   capabilities: Capabilities;
   queue: QueueItem[];
@@ -71,13 +79,29 @@ export type PlaybackCommand =
   | { type: "previous" }
   | { type: "seek"; positionMs: number }
   | { type: "setVolume"; volume: number }
-  | { type: "setShuffle"; enabled: boolean }
+  | { type: "setShuffle"; mode: ShuffleMode }
   | { type: "setRepeat"; mode: RepeatMode }
   | { type: "activate" }
-  /** Start a list at `index` (see the Rust side for how Soloist does this). */
-  | { type: "playList"; contextUri: string | null; trackUris: string[]; index: number }
-  /** Add songs to the end of the queue (Spotify tracks only). */
-  | { type: "addToQueue"; uris: string[] };
+  /** Play these songs from `index` (null: from the start, or wherever the shuffle starts). */
+  | { type: "playList"; context: PlaybackContext | null; rows: TrackRow[]; index: number | null; shuffle: ShuffleMode | null }
+  /** Add songs to the end of your queue (Spotify songs only). */
+  | { type: "addToQueue"; rows: TrackRow[] }
+  /** Jump to a song in the snapshot's queue. */
+  | { type: "skipTo"; uid: string }
+  | { type: "removeFromQueue"; uid: string }
+  | { type: "clearQueue" }
+  | { type: "setPrefs"; prefs: QueuePrefs };
+
+/** What Echoes' queue control (Rust, soloist/conductor.rs) needs to choose the next song. */
+export interface QueuePrefs {
+  autoplay: boolean;
+  skipDisliked: boolean;
+  favorites: TrackRow[];
+  /** Songs in your Echoes playlists: never recommended. */
+  library: TrackRow[];
+  disliked: string[];
+  recent: string[];
+}
 
 /** Anything that can carry out playback commands (Soloist, mock, ...). */
 export interface PlaybackBackend {

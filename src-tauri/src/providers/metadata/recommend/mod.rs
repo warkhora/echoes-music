@@ -19,6 +19,7 @@ use tauri::{Manager, State};
 
 use self::engine::{artist_key, row_key, song_key, Candidate, Exclusions, Facts, Genres, Taste};
 use super::cache::Hit;
+use super::listens::Period;
 use super::model::*;
 use super::MetadataService;
 use crate::providers::soloist::SoloistService;
@@ -44,6 +45,9 @@ const GENRE_LOOKUPS: usize = 14;
 /// Artists whose sub-genres are fetched quietly afterwards.
 const TAG_LOOKUPS: usize = 25;
 const PARALLEL: usize = 6;
+/// Artists whose genres count for Echoes Wrapped, and genres shown there.
+const WRAPPED_ARTISTS: usize = 40;
+const WRAPPED_GENRES: usize = 6;
 
 #[derive(Deserialize, Debug, Default)]
 #[serde(rename_all = "camelCase", default)]
@@ -62,6 +66,9 @@ pub struct Request {
     pub disliked: Vec<String>,
     /// Links of songs that just played (they still say something about your taste).
     pub recent: Vec<String>,
+    /// Only songs that aren't in any of your playlists, favorites or liked songs
+    /// ("Keep playing"). `context_uri` has then just played to its end.
+    pub only_new: bool,
     pub limit: usize,
 }
 
@@ -79,6 +86,33 @@ pub struct Recommendation {
 pub struct Recommendations {
     pub songs: Vec<Recommendation>,
     pub notes: Vec<String>,
+}
+
+/// Part of your listening time, 0..1.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct GenreShare {
+    pub name: String,
+    pub share: f64,
+}
+
+/// Each artist's time, split over their genres by how strongly they're tagged.
+fn genre_shares(artists: &[(String, u64)], genres: &HashMap<String, Genres>) -> Vec<GenreShare> {
+    let mut sums: HashMap<&str, f64> = HashMap::new();
+    let mut total = 0.0;
+    for (key, ms) in artists {
+        let Some(list) = genres.get(key).filter(|g| !g.is_empty()) else { continue };
+        let weight: f64 = list.iter().map(|g| g.1).sum();
+        if weight <= 0.0 || *ms == 0 {
+            continue;
+        }
+        total += *ms as f64;
+        list.iter().for_each(|(name, w)| *sums.entry(name).or_default() += *ms as f64 * w / weight);
+    }
+    let mut out: Vec<GenreShare> = sums.into_iter().map(|(name, ms)| GenreShare { name: name.to_string(), share: ms / total }).collect();
+    out.sort_by(|a, b| b.share.total_cmp(&a.share).then_with(|| a.name.cmp(&b.name)));
+    out.truncate(WRAPPED_GENRES);
+    out
 }
 
 static TAGGING: AtomicBool = AtomicBool::new(false);
@@ -103,15 +137,16 @@ impl MetadataService {
         }
     }
 
-    /// Songs in cached Spotify playlists and Liked Songs (nothing is fetched).
-    fn spotify_library(&self) -> (Vec<TrackRow>, Vec<TrackRow>) {
+    /// Songs in Liked Songs, in your own Spotify playlists, and in those you
+    /// only follow, as far as cached (nothing is fetched).
+    pub(super) fn spotify_library(&self) -> (Vec<TrackRow>, Vec<TrackRow>, Vec<TrackRow>) {
         if !self.web_ready() {
             return Default::default();
         }
         let page = |tail: &str| self.user_key(tail).and_then(|k| self.peek::<PlaylistPage>(&k)).map(|p| p.tracks).unwrap_or_default();
         let lists: Vec<PlaylistSummary> = self.user_key("web:playlists").and_then(|k| self.peek(&k)).unwrap_or_default();
-        let songs = lists.iter().filter(|p| p.mine).filter_map(|p| p.uri.strip_prefix("spotify:playlist:")).flat_map(|id| page(&format!("web:playlist:{id}"))).collect();
-        (page("web:liked"), songs)
+        let songs = |mine: bool| lists.iter().filter(|p| p.mine == mine).filter_map(|p| p.uri.strip_prefix("spotify:playlist:")).flat_map(|id| page(&format!("web:playlist:{id}"))).collect();
+        (page("web:liked"), songs(true), songs(false))
     }
 
     // ---------- Facts ----------
@@ -201,6 +236,38 @@ impl MetadataService {
         });
     }
 
+    /// The genres you listened to in a period, strongest first. Unknown
+    /// artists are looked up (if that's allowed in Settings), a few at a time.
+    pub async fn wrapped_genres(&self, period: Period, back: u32) -> Vec<GenreShare> {
+        let w = self.observed.lock().unwrap().wrapped(period, back, WRAPPED_ARTISTS * 2);
+        let artists: Vec<(String, u64)> = w.top_artists.iter().take(WRAPPED_ARTISTS).map(|a| (artist_key(&a.name), a.ms)).collect();
+        // One song by each artist, to look the genre up with.
+        let mut songs: HashMap<String, TrackRow> = HashMap::new();
+        for s in w.top_songs {
+            if let Some(a) = s.track.artists.first() {
+                songs.entry(artist_key(&a.name)).or_insert(s.track.clone());
+            }
+        }
+        let rows: Vec<TrackRow> = w.top_artists.iter().take(WRAPPED_ARTISTS).map(|a| TrackRow { artists: vec![EntityRef { uri: a.uri.clone(), name: a.name.clone() }], ..Default::default() }).collect();
+        let known = |rows: &[TrackRow]| self.known_facts(&rows.iter().collect::<Vec<_>>()).genres;
+        let mut genres = known(&rows);
+        if self.settings().recommendation_lookups {
+            let missing: Vec<&TrackRow> = artists.iter().filter(|(k, _)| !genres.contains_key(k)).filter_map(|(k, _)| songs.get(k)).take(GENRE_LOOKUPS).collect();
+            if !missing.is_empty() {
+                stream::iter(missing)
+                    .for_each_concurrent(PARALLEL, |t| async move {
+                        if let Some(album) = self.find_song(&t.title, artist_of(t)).await.and_then(|s| s.album_id) {
+                            self.look_up_genre(artist_of(t), album).await;
+                        }
+                    })
+                    .await;
+                genres = known(&rows);
+            }
+            self.fetch_tags_later(w.top_artists.iter().take(TAG_LOOKUPS).map(|a| a.name.clone()).collect());
+        }
+        genre_shares(&artists, &genres)
+    }
+
     // ---------- New songs ----------
 
     /// Popular songs by artists similar to the ones in the taste.
@@ -280,6 +347,8 @@ impl MetadataService {
         let mut playlist = req.seeds.clone();
         match self.active_list(req.context_uri.as_deref()).await {
             Some(tracks) => playlist.extend(tracks),
+            // It played to its end here, so all of it has been seen.
+            None if req.only_new => playlist.extend(self.playlist(req.context_uri.as_deref().unwrap_or("")).await.map(|p| p.tracks).unwrap_or_default()),
             // Without knowing all of it, a song could be repeated: rather nothing.
             None => {
                 notes.push("Echoes couldn't read this whole playlist from Spotify, so it can't tell which songs are new to it.".into());
@@ -313,13 +382,18 @@ impl MetadataService {
         }
 
         // Your library, once each, with how much you like each song.
-        let (liked, from_playlists) = self.spotify_library();
+        let (liked, from_playlists, followed) = self.spotify_library();
+        if req.only_new {
+            req.favorites.iter().chain(&req.library).chain(&liked).chain(&from_playlists).chain(&followed).for_each(|t| never.add(t));
+        }
+        // What Spotify says you play most, on every device: a strong hint of your taste.
+        let top_songs: Vec<TrackRow> = super::TOP_RANGES.iter().flat_map(|r| self.cached_top(r).tracks).collect();
         let mut library: HashMap<String, (TrackRow, f64)> = HashMap::new();
         {
             let h = self.observed.lock().unwrap();
             h.observed.recent_rows().iter().for_each(|t| never.add(t));
             let played = h.observed.tracks.values().filter(|t| h.observed.plays_of(&t.uri) > 0).cloned().collect::<Vec<_>>();
-            let sources = [(req.favorites.clone(), 2.0), (liked, 1.5), (req.library.clone(), 1.0), (from_playlists, 0.7), (played, 0.0)];
+            let sources = [(req.favorites.clone(), 2.0), (liked, 1.5), (req.library.clone(), 1.0), (from_playlists, 0.7), (played, 0.0), (top_songs, 1.6)];
             for (songs, weight) in sources {
                 for mut t in songs.into_iter().filter(|t| t.uri.starts_with("spotify:track:")) {
                     t.your_plays = h.observed.plays_of(&t.uri);
@@ -441,6 +515,17 @@ mod tests {
         let s = spread(&all, 10);
         assert_eq!((s.len(), s[0], s[9]), (10, 0, 900));
         assert_eq!(spread(&all[..3], 10), [0, 1, 2]);
+    }
+
+    #[test]
+    fn genres_are_weighed_by_listening_time() {
+        let genres = HashMap::from([
+            ("a".to_string(), vec![("dubstep".to_string(), 1.0), ("bass".to_string(), 0.5)]),
+            ("b".to_string(), vec![("bass".to_string(), 0.5)]),
+        ]);
+        let shares = genre_shares(&[("a".into(), 300), ("b".into(), 100), ("unknown".into(), 9_000)], &genres);
+        assert_eq!(shares, [GenreShare { name: "bass".into(), share: 0.5 }, GenreShare { name: "dubstep".into(), share: 0.5 }]);
+        assert!(genre_shares(&[("unknown".into(), 5)], &genres).is_empty());
     }
 
     #[test]

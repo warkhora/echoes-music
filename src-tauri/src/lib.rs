@@ -2,6 +2,7 @@ mod account;
 mod commands;
 mod google_auth;
 mod providers;
+mod share;
 mod updater;
 mod visualizer;
 
@@ -51,6 +52,13 @@ pub fn run() {
             metadata::metadata_lyrics,
             metadata::metadata_profile_stats,
             metadata::metadata_listening,
+            metadata::metadata_wrapped,
+            metadata::metadata_wrapped_genres,
+            metadata::metadata_artist_images,
+            metadata::metadata_artist_and_you,
+            metadata::spotify_web_top,
+            metadata::spotify_web_saved,
+            share::save_picture,
             metadata::metadata_picks,
             metadata::metadata_search,
             metadata::metadata_settings,

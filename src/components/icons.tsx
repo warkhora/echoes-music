@@ -84,6 +84,10 @@ export const SmartShuffleIcon = (p: P) => (
 );
 export const InfoIcon = (p: P) => (<Svg {...p}><circle cx="12" cy="12" r="8.5" /><path d="M12 11v5" /><circle cx="12" cy="8" r="0.6" fill="currentColor" /></Svg>);
 export const ExpandIcon = (p: P) => (<Svg {...p}><path d="M14 4h6v6" /><path d="M20 4l-7 7" /><path d="M10 20H4v-6" /><path d="M4 20l7-7" /></Svg>);
+export const DownloadIcon = (p: P) => (<Svg {...p}><path d="M12 4v11" /><path d="m7.500 10.800 4.500 4.500 4.500-4.500" /><path d="M5 19.500h14" /></Svg>);
+export const CopyIcon = (p: P) => (<Svg {...p}><rect x="9" y="9" width="11" height="11" rx="2.6" /><path d="M5.600 15A1.600 1.600 0 0 1 4 13.400V6.200A2.200 2.200 0 0 1 6.200 4h7.200A1.600 1.600 0 0 1 15 5.600" /></Svg>);
+/** Echoes going out from one point. */
+export const WrappedIcon = (p: P) => (<Svg {...p}><circle cx="12" cy="12" r="2" fill="currentColor" stroke="none" /><path d="M8.300 8.300a5.200 5.200 0 0 0 0 7.400" /><path d="M15.700 8.300a5.200 5.200 0 0 1 0 7.400" /><path d="M5.400 5.400a9.300 9.300 0 0 0 0 13.200" /><path d="M18.600 5.400a9.300 9.300 0 0 1 0 13.200" /></Svg>);
 export const EchoIcon = (p: P) => (<Svg {...p}><ellipse cx="12" cy="13" rx="2.6" ry="1.3" /><ellipse cx="12" cy="13" rx="6" ry="3.2" /><path d="M3.2 14.6c1.2 2.4 4.7 4 8.8 4s7.600-1.600 8.800-4" /><path d="M12 9.500V5" /><path d="M8.500 8V6.500" /><path d="M15.500 8V6.500" /></Svg>);
 export const CollapseIcon = (p: P) => (<Svg {...p}><path d="M20 10h-6V4" /><path d="M14 10l7-7" /><path d="M4 14h6v6" /><path d="M10 14l-7 7" /></Svg>);
 export const GlobeIcon = (p: P) => (<Svg {...p}><circle cx="12" cy="12" r="8.2" /><path d="M3.8 12h16.4" /><path d="M12 3.8c2.6 2.4 3.6 5.2 3.6 8.2s-1 5.8-3.6 8.2c-2.6-2.4-3.6-5.2-3.6-8.2s1-5.8 3.6-8.2Z" /></Svg>);

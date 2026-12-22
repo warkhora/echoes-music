@@ -20,7 +20,7 @@ export interface TrackRow {
   explicit: boolean;
   trackNumber: number | null;
   discNumber: number | null;
-  /** Times you've played it in Echoes Music. */
+  /** Times you've played it, as far as Echoes knows. */
   yourPlays: number;
   playable: boolean;
 }
@@ -131,6 +131,92 @@ export interface WebStatus {
   builtIn: boolean;
   /** Spotify refused the built-in app for this account. */
   builtinRefused: boolean;
+  /** Echoes asks for more now than this sign-in allows: reconnecting adds it. */
+  moreToAllow: boolean;
+}
+
+/** Spotify's periods: about 4 weeks, 6 months, a year. */
+export type SpotifyRange = "short" | "medium" | "long";
+
+/** Your favorites according to Spotify, from all your devices. */
+export interface SpotifyTopLists {
+  connected: boolean;
+  /** Spotify has to be connected again before it shares this. */
+  moreToAllow: boolean;
+  error: string | null;
+  artists: ArtistSummary[];
+  tracks: TrackRow[];
+}
+
+/** Saved albums and followed artists on Spotify. */
+export interface SpotifySaved {
+  albums: AlbumSummary[];
+  artists: ArtistSummary[];
+}
+
+/** What an artist is to you, from your listening log and your Spotify library. */
+export interface ArtistAndYou {
+  plays: number;
+  ms: number;
+  follows: boolean;
+  /** Your place for them among your top artists on Spotify. */
+  rank: { rank: number; range: SpotifyRange } | null;
+  albums: AlbumSummary[];
+  /** Songs by them that you like or have in your playlists. */
+  songs: TrackRow[];
+}
+
+// ---------- Echoes Wrapped (src-tauri/…/metadata/listens.rs) ----------
+
+export type WrappedPeriod = "week" | "month" | "year" | "all";
+
+export interface ArtistListening {
+  uri: string;
+  name: string;
+  image: string | null;
+  plays: number;
+  ms: number;
+}
+
+/** Days in a row; dates like "2026-12-22". */
+export interface StreakRun {
+  days: number;
+  from: string | null;
+  to: string | null;
+}
+
+export interface Wrapped {
+  /** First and last day (null for all time). */
+  from: string | null;
+  to: string | null;
+  /** The day Echoes began keeping times; earlier plays only count in all time. */
+  timesSince: string | null;
+  /** This period also had listening from before that, which isn't in it. */
+  earlierLeftOut: boolean;
+  listeningMs: number;
+  plays: number;
+  songs: number;
+  artists: number;
+  /** Plays on your other devices, as told by Spotify. */
+  elsewhere: number;
+  beforeMs: number | null;
+  topSongs: { track: TrackRow; plays: number; ms: number }[];
+  topArtists: ArtistListening[];
+  barUnit: "day" | "month" | "year";
+  timeline: { date: string; ms: number }[];
+  /** Listening time by hour of the day, and by weekday from Monday. */
+  hours: number[];
+  weekdays: number[];
+  currentStreak: StreakRun;
+  longestStreak: StreakRun;
+  songStreak: { track: TrackRow; run: StreakRun } | null;
+  artistStreak: { artist: ArtistListening; run: StreakRun } | null;
+}
+
+export interface GenreShare {
+  name: string;
+  /** Part of your listening time, 0 to 1. */
+  share: number;
 }
 
 /** From kworb.net's daily chart; null when Kworb doesn't list the artist. */
@@ -173,13 +259,7 @@ export interface LyricsQuery {
   durationMs: number;
 }
 
-export interface ArtistStat {
-  uri: string;
-  name: string;
-  plays: number;
-}
-
-/** Listening numbers counted in Echoes Music. */
+/** Listening numbers, the same as "All time" in Echoes Wrapped. */
 export interface ProfileStats {
   totalPlays: number;
   tracksPlayed: number;
@@ -188,7 +268,7 @@ export interface ProfileStats {
   streakDays: number;
   playsToday: number;
   topTracks: TrackRow[];
-  topArtists: ArtistStat[];
+  topArtists: ArtistListening[];
 }
 
 /** Home: your numbers, and what played last (most recent first). */

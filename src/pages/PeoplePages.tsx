@@ -79,7 +79,7 @@ function PublicPlaylist({ p, onBack }: { p: EchoesPlaylist; onBack: () => void }
       </div>
       {p.description && <p className="muted">{p.description}</p>}
       <div className="page-actions">
-        <PlayButton onClick={() => playList(rows, 0, null)} disabled={!rows.length} />
+        <PlayButton onClick={() => playList(rows, null, null)} disabled={!rows.length} />
         <span className="muted small">{rows.length} {rows.length === 1 ? "song" : "songs"}</span>
       </div>
       <TrackTable rows={rows} onPlay={(i) => playList(rows, i, null)} />
@@ -93,7 +93,7 @@ function PublicSpotifyPlaylist({ p, onBack }: { p: SharedPlaylist; onBack: () =>
   const uri = `spotify:playlist:${p.id}`;
   const { data, loading } = useMetadata(`playlist:${uri}`, () => metadata.playlist(uri));
   const rows = data?.source === "spotify" ? data.tracks : [];
-  const ctx = { uri, name: p.name ?? "Playlist", playable: true };
+  const ctx = { uri, name: p.name ?? "Playlist" };
   return (
     <section className="public-playlist">
       <div className="section-head">
@@ -102,7 +102,7 @@ function PublicSpotifyPlaylist({ p, onBack }: { p: SharedPlaylist; onBack: () =>
       </div>
       {p.description && <p className="muted">{p.description}</p>}
       <div className="page-actions">
-        <PlayButton onClick={() => (rows.length ? playList(rows, 0, ctx) : playUri(uri))} />
+        <PlayButton onClick={() => (rows.length ? playList(rows, null, ctx) : playUri(uri))} />
         <span className="muted small">Spotify playlist{p.trackCount != null ? ` · ${formatCount(p.trackCount)} ${p.trackCount === 1 ? "song" : "songs"}` : ""}</span>
       </div>
       {rows.length ? <TrackTable rows={rows} onPlay={(i) => playList(rows, i, ctx)} />
@@ -178,7 +178,7 @@ export function UserPage({ uid }: { uid: string }) {
         <h2 className="section-title">Favorite songs</h2>
         {favRows.length ? (
           <>
-            <div className="page-actions"><PlayButton onClick={() => playList(favRows, 0, null)} /></div>
+            <div className="page-actions"><PlayButton onClick={() => playList(favRows, null, null)} /></div>
             <TrackTable rows={favRows} onPlay={(i) => playList(favRows, i, null)} />
           </>
         ) : (

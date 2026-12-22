@@ -91,10 +91,12 @@ export function SpotifyConnect({ onStatus }: { onStatus?: (s: WebStatus) => void
       <div className="callout ok sq">
         <strong>Connected to Spotify{status.userName ? ` as ${status.userName}` : ""}</strong>
         <p>
-          Your playlists, Liked Songs and full album and artist pages now come from Spotify. Echoes Music only reads; it never changes your library.
+          Your playlists, Liked Songs, saved albums and full album and artist pages now come from Spotify. Echoes only changes something there when you do: a like, or a song you add to your own playlist.
           {status.builtIn ? " Connected through Echoes' built-in Spotify app." : " Connected through your own Spotify app."}
         </p>
+        {status.moreToAllow && <p><strong>Reconnect once to allow everything.</strong> Your sign-in is from before Echoes could add songs to your Spotify playlists, or show your top artists, the artists you follow and what you play on other devices. Some of that is missing now.</p>}
         <div className="row-gap">
+          {status.moreToAllow && <button className="btn btn-small sq" disabled={busy !== null} onClick={signIn}>{busy === "signin" ? "Waiting for the browser…" : "Reconnect Spotify"}</button>}
           <button className="btn btn-ghost btn-small sq" onClick={signOut}>Disconnect</button>
           <button className="btn btn-ghost btn-small sq" onClick={() => soloist.open("webApps")}>Manage app access on Spotify</button>
         </div>
@@ -247,7 +249,7 @@ function AutoplaySetting() {
       <input type="checkbox" checked={autoplay} onChange={(e) => setAutoplay(e.currentTarget.checked)} />
       <span>
         <strong>Keep playing when the music runs out</strong>
-        <small className="muted">Echoes picks songs that fit what you played, by artist, genre and tempo. Never a song from that playlist, your queue or your recent plays.</small>
+        <small className="muted">Echoes picks songs that fit what you played, by artist, genre and tempo. Never a song from that playlist, your other playlists, your queue or your recent plays.</small>
       </span>
     </label>
   );

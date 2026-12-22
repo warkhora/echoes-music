@@ -35,7 +35,14 @@ const AUTHORIZE: &str = "https://accounts.spotify.com/authorize";
 const TOKEN: &str = "https://accounts.spotify.com/api/token";
 /// `user-library-modify` lets the heart button save and remove Liked Songs;
 /// `playlist-modify-*` lets "Add to playlist" change the user's own playlists.
-const SCOPES: &str = "playlist-read-private playlist-read-collaborative playlist-modify-private playlist-modify-public user-library-read user-library-modify";
+/// `user-top-read`, `user-read-recently-played` and `user-follow-read` are for
+/// Echoes Wrapped, Home and artist pages. Echoes works without them.
+const SCOPES: &str = "playlist-read-private playlist-read-collaborative playlist-modify-private playlist-modify-public user-library-read user-library-modify user-top-read user-read-recently-played user-follow-read";
+pub const SCOPE_TOP: &str = "user-top-read";
+pub const SCOPE_RECENT: &str = "user-read-recently-played";
+pub const SCOPE_FOLLOWS: &str = "user-follow-read";
+/// The sign-in is from before Echoes asked for that permission.
+pub const NEEDS_NEW_SIGN_IN: &str = "Reconnect Spotify in Settings to allow this.";
 /// Spotify answers 403 to a library change when the sign-in predates that scope.
 const NEEDS_RECONNECT: &str = "To sync likes with Spotify, reconnect Spotify in Settings (Echoes now asks to manage your Liked Songs).";
 /// The same, for playlist changes.
@@ -53,12 +60,14 @@ pub const REDIRECT_PORT: u16 = 43821;
 /// dashboard (at most 5); everyone else connects with their own Client ID.
 pub const BUILTIN_CLIENT_ID: &str = "702e9615d030438c9e6010ed534d7536";
 /// What `get` returns for a 403; on `/me` it means the account isn't allowed in.
-const FORBIDDEN: &str = "Spotify doesn't let this app read that (Personal-tier limits or a private list).";
+pub const FORBIDDEN: &str = "Spotify doesn't let this app read that (Personal-tier limits or a private list).";
 const BUILTIN_REFUSED: &str = "Spotify hasn't opened Echoes' built-in app to your account. Connect with your own Spotify app instead.";
 const CALLBACK_PATH: &str = "/callback";
 const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(300);
 const KEYRING_SERVICE: &str = "com.echoesmusic.app/spotify-web";
 const KEYRING_USER: &str = "refresh-token";
+/// Longer waits than this are left to the next visit.
+const MAX_WAIT_SECS: u64 = 10;
 const CONFIG_FILE: &str = "metadata.json";
 /// Personal-tier page size for an artist's albums (max 10 since February 2026).
 const ARTIST_ALBUMS_PAGE: &str = "10";
@@ -69,6 +78,9 @@ const MAX_PLAYLIST_TRACKS: usize = 3000;
 /// Pages of one list fetched at once.
 const PARALLEL_PAGES: usize = 6;
 const MAX_PLAYLISTS: usize = 200;
+const MAX_SAVED_ALBUMS: usize = 500;
+/// Spotify pages through followed artists one after another (no offsets).
+const MAX_FOLLOWED: usize = 500;
 /// Personal-tier page size for search (max 10 per kind since February 2026).
 const SEARCH_PAGE: usize = 10;
 /// Pages asked for at once, so one search shows up to 20 of each kind.
@@ -179,11 +191,13 @@ struct Session {
     access_token: Option<(String, Instant)>,
     user_name: Option<String>,
     user_id: Option<String>,
+    /// What the user allowed, as Spotify lists it with each token.
+    scopes: Option<String>,
 }
 
 impl Session {
     /// Keeps a token only while its account is still the active one.
-    fn set_token(&mut self, account: Option<String>, token: String, expires_in: u64) {
+    fn set_token(&mut self, account: Option<String>, token: String, expires_in: u64, scopes: Option<String>) {
         if account.is_none() || account != crate::account::active() {
             return;
         }
@@ -191,6 +205,7 @@ impl Session {
             *self = Session { account: account.clone(), ..Default::default() };
         }
         self.access_token = Some((token, Instant::now() + Duration::from_secs(expires_in.saturating_sub(60))));
+        self.scopes = scopes.or(self.scopes.take());
     }
 
     fn user(&self) -> Option<String> {
@@ -219,6 +234,7 @@ struct TokenResponse {
     access_token: String,
     expires_in: u64,
     refresh_token: Option<String>,
+    scope: Option<String>,
 }
 
 impl SpotifyWeb {
@@ -242,13 +258,17 @@ impl SpotifyWeb {
 
     pub fn status(&self) -> WebStatus {
         let own = self.own_client_id();
+        // Taken before the struct: inside it, the lock would be held until the
+        // whole struct is built, and `allows` needs the same one.
+        let user_name = self.session.lock().unwrap().user();
         WebStatus {
             configured: true,
             signed_in: self.signed_in(),
-            user_name: self.session.lock().unwrap().user(),
+            user_name,
             redirect_uri: redirect_uri(REDIRECT_PORT),
             built_in: own.is_none(),
             builtin_refused: load_config(&self.app).builtin_refused,
+            more_to_allow: SCOPES.split(' ').any(|s| self.allows(s) == Some(false)),
             client_id: own,
         }
     }
@@ -356,7 +376,7 @@ impl SpotifyWeb {
             return Err("You switched Echoes accounts while connecting. Connect Spotify again.".into());
         }
         store_refresh_token(&refresh)?;
-        self.session.lock().unwrap().set_token(Some(account), tokens.access_token, tokens.expires_in);
+        self.session.lock().unwrap().set_token(Some(account), tokens.access_token, tokens.expires_in, tokens.scope);
 
         if let Some(window) = self.app.get_webview_window("main") {
             let _ = window.unminimize();
@@ -401,6 +421,19 @@ impl SpotifyWeb {
         self.session.lock().unwrap().id()
     }
 
+    /// Whether the user allowed `scope`; None while no token has been fetched yet.
+    fn allows(&self, scope: &str) -> Option<bool> {
+        let session = self.session.lock().unwrap();
+        session.token()?;
+        session.scopes.as_ref().map(|s| s.split(' ').any(|x| x == scope))
+    }
+
+    /// Asks before calling: Spotify counts refused calls too.
+    pub async fn ensure_allowed(&self, scope: &str) -> Result<(), String> {
+        self.access_token(false).await?;
+        if self.allows(scope) == Some(false) { Err(NEEDS_NEW_SIGN_IN.into()) } else { Ok(()) }
+    }
+
     async fn access_token(&self, force_refresh: bool) -> Result<String, String> {
         if !force_refresh {
             if let Some((t, exp)) = self.session.lock().unwrap().token() {
@@ -433,7 +466,7 @@ impl SpotifyWeb {
             store_refresh_token(new_refresh)?; // PKCE refresh tokens rotate
         }
         let token = tokens.access_token.clone();
-        self.session.lock().unwrap().set_token(account, tokens.access_token, tokens.expires_in);
+        self.session.lock().unwrap().set_token(account, tokens.access_token, tokens.expires_in, tokens.scope);
         Ok(token)
     }
 
@@ -465,20 +498,18 @@ impl SpotifyWeb {
                     refreshed = true;
                     self.access_token(true).await?;
                 }
-                429 if !waited => {
+                429 => {
+                    let secs = resp.headers().get("retry-after").and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<u64>().ok()).unwrap_or(2);
+                    // A used-up quota doesn't come back in a few seconds; asking again only makes it worse.
+                    let quota = resp.text().await.is_ok_and(|b| b.contains("QUOTA_EXCEEDED"));
+                    if waited || quota || secs > MAX_WAIT_SECS {
+                        return Err(if quota { "Echoes has used up what Spotify allows for now. Saved pages keep working." } else { "Spotify is rate-limiting requests. Try again in a moment." }.into());
+                    }
                     waited = true;
-                    let secs = resp
-                        .headers()
-                        .get("retry-after")
-                        .and_then(|v| v.to_str().ok())
-                        .and_then(|v| v.parse::<u64>().ok())
-                        .unwrap_or(2)
-                        .min(10);
                     tokio::time::sleep(Duration::from_secs(secs)).await;
                 }
                 403 => return Err(FORBIDDEN.into()),
                 404 => return Err("Spotify couldn't find that.".into()),
-                429 => return Err("Spotify is rate-limiting requests. Try again in a moment.".into()),
                 s => return Err(format!("Spotify answered with an error ({s}).")),
             }
         }
@@ -745,6 +776,57 @@ impl SpotifyWeb {
         })
     }
 
+    /// The user's most played artists and songs on every device, as Spotify
+    /// works them out. `range`: "short" (4 weeks), "medium" (6 months), "long" (a year).
+    pub async fn top(&self, range: &str) -> Result<TopLists, String> {
+        self.ensure_allowed(SCOPE_TOP).await?;
+        let query = [("time_range", format!("{range}_term")), ("limit", "50".to_string())];
+        let (artists, tracks) = tokio::join!(self.get("/me/top/artists", &query), self.get("/me/top/tracks", &query));
+        let list = |v: &Value| v["items"].as_array().cloned().unwrap_or_default();
+        Ok(TopLists {
+            artists: list(&artists?).iter().filter_map(artist_summary).collect(),
+            tracks: list(&tracks?).iter().filter_map(|t| track_row(t, None)).collect(),
+        })
+    }
+
+    /// Songs that played on any device after `after` (Unix seconds), with when.
+    /// Spotify keeps the last 50.
+    pub async fn recently_played(&self, after: i64) -> Result<Vec<(TrackRow, i64)>, String> {
+        self.ensure_allowed(SCOPE_RECENT).await?;
+        let v = self.get("/me/player/recently-played", &[("limit", "50".into()), ("after", (after * 1000).to_string())]).await?;
+        Ok(recent_plays(&v))
+    }
+
+    pub async fn followed_artists(&self) -> Result<Vec<ArtistSummary>, String> {
+        self.ensure_allowed(SCOPE_FOLLOWS).await?;
+        let mut out = vec![];
+        let mut after: Option<String> = None;
+        loop {
+            let mut query = vec![("type", "artist".to_string()), ("limit", "50".to_string())];
+            query.extend(after.take().map(|a| ("after", a)));
+            let v = self.get("/me/following", &query).await?;
+            let page = &v["artists"];
+            out.extend(page["items"].as_array().into_iter().flatten().filter_map(artist_summary));
+            after = page["cursors"]["after"].as_str().map(String::from);
+            if after.is_none() || out.len() >= MAX_FOLLOWED {
+                return Ok(out);
+            }
+        }
+    }
+
+    /// Albums in the user's Spotify library, last saved first.
+    pub async fn saved_albums(&self) -> Result<Vec<AlbumSummary>, String> {
+        let (items, _) = self.paged("/me/albums", &[("limit", "50".into())], None, MAX_SAVED_ALBUMS).await?;
+        let mut albums: Vec<AlbumSummary> = items.iter().filter_map(|i| album_summary(&i["album"])).collect();
+        super::releases::mark_eps(&mut albums);
+        Ok(albums)
+    }
+
+    /// Just an artist's name and picture.
+    pub async fn artist_summary(&self, id: &str) -> Result<ArtistSummary, String> {
+        artist_summary(&self.get(&format!("/artists/{id}"), &[]).await?).ok_or_else(|| "Unexpected artist data from Spotify.".into())
+    }
+
     pub async fn track(&self, id: &str) -> Result<TrackRow, String> {
         let v = self.get(&format!("/tracks/{id}"), &[]).await?;
         track_row(&v, None).ok_or_else(|| "Unexpected track data from Spotify.".into())
@@ -899,6 +981,11 @@ fn artist_summary(v: &Value) -> Option<ArtistSummary> {
     Some(ArtistSummary { uri: v["uri"].as_str()?.to_string(), name: v["name"].as_str().unwrap_or("").to_string(), image: best_image(&v["images"]) })
 }
 
+fn recent_plays(v: &Value) -> Vec<(TrackRow, i64)> {
+    let items = v["items"].as_array().into_iter().flatten();
+    items.filter_map(|i| Some((track_row(&i["track"], None)?, chrono::DateTime::parse_from_rfc3339(i["played_at"].as_str()?).ok()?.timestamp()))).collect()
+}
+
 /// Joins pages of `/search` answers, in Spotify's order, without repeats.
 fn search_results(pages: &[Value], notes: Vec<String>) -> SearchResults {
     fn all<T>(pages: &[Value], key: &str, parse: impl Fn(&Value) -> Option<T>, uri: impl Fn(&T) -> &str) -> Vec<T> {
@@ -980,6 +1067,17 @@ mod tests {
     fn pkce_challenge_matches_rfc7636_example() {
         // RFC 7636, appendix B.
         assert_eq!(code_challenge("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"), "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM");
+    }
+
+    #[test]
+    fn reads_plays_from_other_devices() {
+        let v = json!({"items":[
+            {"played_at":"2026-12-22T18:00:05.123Z","track":{"uri":"spotify:track:t1","name":"One","duration_ms":200000,"artists":[],"album":{"uri":"spotify:album:a","name":"A","images":[]}}},
+            {"played_at":"2026-12-22T17:00:00Z","track":{"uri":"spotify:episode:e1","name":"A podcast"}},
+            {"played_at":"soon","track":{"uri":"spotify:track:t2","name":"Two"}}]});
+        let plays = recent_plays(&v);
+        assert_eq!(plays.len(), 1);
+        assert_eq!((plays[0].0.title.as_str(), plays[0].1), ("One", 1_797_962_405));
     }
 
     #[test]

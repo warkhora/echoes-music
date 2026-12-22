@@ -87,14 +87,16 @@ function SpotifyPlaylistGrid({ data }: { data: NonNullable<ReturnType<typeof use
 
 export function PlaylistPage({ uri }: { uri: string }) {
   const { data, error, loading, reload } = useMetadata(`playlist:${uri}`, () => metadata.playlist(uri));
-  const { playList, playSmart, notify } = usePlayer();
+  const { playList, playUri, notify } = usePlayer();
   // The list of your playlists says which are yours, also when this page was cached before that was known.
   const listed = usePlaylists().data?.playlists.find((x) => x.uri === uri);
   if (!data) return <PageState loading={loading} error={error} onRetry={reload} />;
   const p = data.playlist;
   const own = listed ?? p;
-  const ctx = { uri: p.uri, name: p.name, playable: data.playableContext };
+  const ctx = { uri: p.uri, name: p.name };
   const play = (i: number) => playList(data.tracks, i, ctx);
+  // Only some of its songs are known without Spotify connected: let Spotify play all of it.
+  const playAll = () => (data.source === "observed" ? playUri(ctx.uri) : playList(data.tracks, null, ctx));
   const count = p.trackCount ?? data.tracks.length;
   // Only the owner can change a playlist (Echoes asks Spotify again before every change).
   const mine = data.source === "spotify" && canShare(own);
@@ -114,8 +116,8 @@ export function PlaylistPage({ uri }: { uri: string }) {
         </p>
       </PageHero>
       <div className="page-actions">
-        <PlayButton onClick={() => play(0)} disabled={!data.tracks.length} label={`Play ${p.name}`} />
-        <SmartShuffleButton onClick={() => playSmart(data.tracks, ctx)} disabled={data.tracks.length < 2} />
+        <PlayButton onClick={playAll} disabled={!data.tracks.length} label={`Play ${p.name}`} />
+        <SmartShuffleButton onClick={() => playList(data.tracks, null, ctx, "smart")} disabled={data.tracks.length < 2} />
         <SourceBadge source={data.source} />
       </div>
       {canShare(own) && <SpotifyPlaylistVisibility p={own} />}
@@ -127,10 +129,12 @@ export function PlaylistPage({ uri }: { uri: string }) {
 }
 
 function AlbumBody({ data }: { data: AlbumData }) {
-  const { playList, playSmart } = usePlayer();
+  const { playList, playUri } = usePlayer();
   const a = data.album;
-  const ctx = { uri: a.uri, name: a.name, playable: true };
+  const ctx = { uri: a.uri, name: a.name };
   const play = (i: number) => playList(data.tracks, i, ctx);
+  // Only some of its songs are known without Spotify connected: let Spotify play all of it.
+  const playAll = () => (data.source === "observed" ? playUri(ctx.uri) : playList(data.tracks, null, ctx));
   const type = a.albumType ? a.albumType[0].toUpperCase() + a.albumType.slice(1) : "Album";
   const discs = new Set(data.tracks.map((t) => t.discNumber ?? 1));
   return (
@@ -144,8 +148,8 @@ function AlbumBody({ data }: { data: AlbumData }) {
         </p>
       </PageHero>
       <div className="page-actions">
-        <PlayButton onClick={() => play(0)} disabled={!data.tracks.length} label={`Play ${a.name}`} />
-        <SmartShuffleButton onClick={() => playSmart(data.tracks, ctx)} disabled={data.tracks.length < 2} />
+        <PlayButton onClick={playAll} disabled={!data.tracks.length} label={`Play ${a.name}`} />
+        <SmartShuffleButton onClick={() => playList(data.tracks, null, ctx, "smart")} disabled={data.tracks.length < 2} />
         <SourceBadge source={data.source} />
       </div>
       <Notes notes={data.notes} />
@@ -191,7 +195,7 @@ export function TrackPage({ uri }: { uri: string }) {
   const albumIndex = album ? album.tracks.findIndex((r) => r.uri === t.uri) : -1;
   // Play inside the album when we know it, so the album continues afterwards.
   const play = () =>
-    album && albumIndex >= 0 ? playList(album.tracks, albumIndex, { uri: album.album.uri, name: album.album.name, playable: true }) : playList([t], 0, null);
+    album && albumIndex >= 0 ? playList(album.tracks, albumIndex, { uri: album.album.uri, name: album.album.name }) : playList([t], 0, null);
   return (
     <div className="view">
       <PageHero image={album?.album.image ?? t.image} kind="Song" title={t.title}>
@@ -215,7 +219,7 @@ export function TrackPage({ uri }: { uri: string }) {
           <div className="track-album-row">
             <AlbumCard a={album.album} />
             <div className="grow">
-              <TrackTable rows={album.tracks} onPlay={(i) => playList(album.tracks, i, { uri: album.album.uri, name: album.album.name, playable: true })} showAlbum={false} showCover={false} numbering="track" />
+              <TrackTable rows={album.tracks} onPlay={(i) => playList(album.tracks, i, { uri: album.album.uri, name: album.album.name })} showAlbum={false} showCover={false} numbering="track" />
             </div>
           </div>
         </section>

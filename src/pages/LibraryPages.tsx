@@ -165,9 +165,9 @@ function ConfirmDelete({ p, onClose, onDeleted }: { p: EchoesPlaylist; onClose: 
 
 export function FavoritesPage() {
   const lib = useLibrary();
-  const { playList, playSmart } = usePlayer();
+  const { playList } = usePlayer();
   const rows = lib.favorites.map(rowFromSaved);
-  const ctx = { uri: "echoes:favorites", name: "Favorites", playable: false };
+  const ctx = { uri: "echoes:favorites", name: "Favorites" };
   return (
     <div className="view">
       <header className="page-hero sq fav-hero">
@@ -179,8 +179,8 @@ export function FavoritesPage() {
         </div>
       </header>
       <div className="page-actions">
-        <PlayButton onClick={() => playList(rows, 0, ctx)} disabled={!rows.length} label="Play Favorites" />
-        <SmartShuffleButton onClick={() => playSmart(rows, ctx)} disabled={rows.length < 2} />
+        <PlayButton onClick={() => playList(rows, null, ctx)} disabled={!rows.length} label="Play Favorites" />
+        <SmartShuffleButton onClick={() => playList(rows, null, ctx, "smart")} disabled={rows.length < 2} />
         <SyncChip />
       </div>
       <TrackTable rows={rows} onPlay={(i) => playList(rows, i, ctx)} showPlays={false}
@@ -197,7 +197,7 @@ export function SyncChip() {
 
 export function EchoesPlaylistPage({ id }: { id: string }) {
   const lib = useLibrary();
-  const { playList, playSmart } = usePlayer();
+  const { playList } = usePlayer();
   const { navigate } = useNav();
   const [editing, setEditing] = useState(false);
   const [deleting, setDeleting] = useState(false);
@@ -212,7 +212,7 @@ export function EchoesPlaylistPage({ id }: { id: string }) {
     );
   }
   const rows = p.tracks.map(rowFromSaved);
-  const ctx = { uri: playlistUri(p.id), name: p.name, playable: false };
+  const ctx = { uri: playlistUri(p.id), name: p.name };
   return (
     <div className="view">
       <header className="page-hero sq">
@@ -226,8 +226,8 @@ export function EchoesPlaylistPage({ id }: { id: string }) {
         </div>
       </header>
       <div className="page-actions">
-        <PlayButton onClick={() => playList(rows, 0, ctx)} disabled={!rows.length} label={`Play ${p.name}`} />
-        <SmartShuffleButton onClick={() => playSmart(rows, ctx)} disabled={rows.length < 2} />
+        <PlayButton onClick={() => playList(rows, null, ctx)} disabled={!rows.length} label={`Play ${p.name}`} />
+        <SmartShuffleButton onClick={() => playList(rows, null, ctx, "smart")} disabled={rows.length < 2} />
         <button className="btn btn-ghost sq" onClick={() => setEditing(true)}><EditIcon size={16} /> Edit</button>
         <button className="btn btn-ghost sq" onClick={() => setDeleting(true)}><TrashIcon size={16} /> Delete</button>
         <SyncChip />
@@ -258,6 +258,7 @@ function hoursText(ms: number) {
 
 export function ProfilePage({ onSignIn }: { onSignIn: () => void }) {
   const { user, signOut } = useAuth();
+  const { navigate } = useNav();
   const lib = useLibrary();
   const me = useIdentity();
   const { playList } = usePlayer();
@@ -310,7 +311,7 @@ export function ProfilePage({ onSignIn }: { onSignIn: () => void }) {
           <Stat label="Favorites" value={formatCount(lib.favorites.length)} />
           <Stat label="Disliked" value={formatCount(lib.dislikedCount)} />
         </div>
-        <p className="muted small">Counted on this PC while Echoes Music plays through Soloist.</p>
+        <p className="muted small">Counted on this PC. <button className="link-btn" onClick={() => navigate({ name: "wrapped" })}>Echoes Wrapped</button> has the details.</p>
       </section>
 
       <section>

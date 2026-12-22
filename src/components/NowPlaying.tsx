@@ -59,7 +59,7 @@ function ArtistCard({ artist }: { artist: NamedRef }) {
   );
 }
 
-function QueueRow({ item, onClick }: { item: QueueItem; onClick: () => void }) {
+function QueueRow({ item, onClick, onRemove }: { item: QueueItem; onClick: () => void; onRemove?: () => void }) {
   return (
     <li className="np-q-row sq" role="button" tabIndex={0} onClick={onClick} onKeyDown={(e) => e.key === "Enter" && onClick()} title={`Skip to ${item.track.title}`}>
       <Cover track={item.track} size="xs" />
@@ -68,18 +68,22 @@ function QueueRow({ item, onClick }: { item: QueueItem; onClick: () => void }) {
         <small title={artistNames(item.track)}><ArtistLinks artists={item.track.artists} /></small>
       </span>
       <span className="q-time">{formatTime(item.track.durationMs)}</span>
+      {onRemove && (
+        <button className="icon-btn q-remove sq" onClick={(e) => { e.stopPropagation(); onRemove(); }} onKeyDown={(e) => e.stopPropagation()} aria-label={`Remove ${item.track.title} from the queue`} title="Remove from the queue">
+          <CloseIcon size={13} />
+        </button>
+      )}
     </li>
   );
 }
 
 function QueueTab() {
-  const { snapshot, skipTo, shuffleMode, isRecommended, autoplay, setAutoplay, mode } = usePlayer();
+  const { snapshot, skipTo, removeFromQueue, clearQueue, shuffleMode, autoplay, setAutoplay, mode } = usePlayer();
   const t = snapshot.track;
-  const indexed = snapshot.queue.map((q, i) => ({ q, i }));
-  const queued = indexed.filter(({ q }) => q.source === "queue" && !isRecommended(q.track.uri));
-  const picked = indexed.filter(({ q }) => q.source === "queue" && isRecommended(q.track.uri));
-  const rest = indexed.filter(({ q }) => q.source !== "queue");
-  const onlyAutoplay = rest.length > 0 && rest.every((r) => r.q.source === "autoplay");
+  const from = (source: string) => snapshot.queue.filter((q) => q.source === source);
+  const [queued, picked, rest] = [from("queue"), from("recommended"), from("context")];
+  // Songs of a list that Spotify runs (started on a phone) have Spotify's own ids, and can't be taken out.
+  const row = (q: QueueItem) => <QueueRow key={q.uid} item={q} onClick={() => skipTo(q.uid)} onRemove={mode === "mock" || /^e\d+$/.test(q.uid) ? () => removeFromQueue(q.uid) : undefined} />;
   return (
     <div className="np-queue-tab">
       <section className="np-card sq">
@@ -94,27 +98,30 @@ function QueueTab() {
       </section>
       {queued.length > 0 && (
         <section className="np-card sq">
-          <h3>Next in queue{shuffleMode === "smart" ? " · Smart Shuffle" : ""}</h3>
-          <ol className="np-queue">{queued.map(({ q, i }) => <QueueRow key={q.uid} item={q} onClick={() => skipTo(i)} />)}</ol>
+          <div className="np-card-head">
+            <h3>Next in queue</h3>
+            <button className="link-btn small" onClick={clearQueue}>Clear queue</button>
+          </div>
+          <ol className="np-queue">{queued.map(row)}</ol>
         </section>
       )}
       {picked.length > 0 && (
         <section className="np-card sq">
           <h3>Recommended for you</h3>
-          <ol className="np-queue">{picked.map(({ q, i }) => <QueueRow key={q.uid} item={q} onClick={() => skipTo(i)} />)}</ol>
+          <ol className="np-queue">{picked.map(row)}</ol>
         </section>
       )}
       {mode === "live" && (
         <label className="toggle-row np-autoplay sq">
           <input type="checkbox" checked={autoplay} onChange={(e) => setAutoplay(e.currentTarget.checked)} />
-          <span><strong>Keep playing</strong><small className="muted">Echoes adds songs like these when the music runs out.</small></span>
+          <span><strong>Keep playing</strong><small className="muted">After the last song, Echoes picks one like these that you don't have yet.</small></span>
         </label>
       )}
       <section className="np-card sq">
-        <h3>{onlyAutoplay ? "Spotify's autoplay" : `Next from ${snapshot.context?.name || "this list"}`}</h3>
-        {rest.length === 0 ? <p className="muted">Nothing else queued.</p> : <ol className="np-queue">{rest.slice(0, 30).map(({ q, i }) => <QueueRow key={q.uid} item={q} onClick={() => skipTo(i)} />)}</ol>}
+        <h3>Next from {snapshot.context?.name || "this list"}{shuffleMode === "smart" ? " · Smart Shuffle" : shuffleMode === "shuffle" ? " · Shuffle" : ""}</h3>
+        {rest.length === 0 ? <p className="muted">Nothing else queued.</p> : <ol className="np-queue">{rest.map(row)}</ol>}
       </section>
-      <p className="np-demo-note">Click a song to skip ahead to it. Add songs with ••• → Add to queue. Spotify Soloist can't remove or reorder queued songs.</p>
+      <p className="np-demo-note">Click a song to skip ahead to it. Add songs with ••• → Add to queue.</p>
     </div>
   );
 }
@@ -208,7 +215,7 @@ export function NowPlaying({ open, onClose, onExtend }: { open: boolean; onClose
               {snapshot.queue.length === 0 ? (
                 <p className="muted">Nothing queued.</p>
               ) : (
-                <ol className="np-queue">{snapshot.queue.slice(0, 4).map((q, i) => <QueueRow key={q.uid} item={q} onClick={() => skipTo(i)} />)}</ol>
+                <ol className="np-queue">{snapshot.queue.slice(0, 4).map((q) => <QueueRow key={q.uid} item={q} onClick={() => skipTo(q.uid)} />)}</ol>
               )}
             </section>
           </>
